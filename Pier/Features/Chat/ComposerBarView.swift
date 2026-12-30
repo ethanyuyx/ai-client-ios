@@ -30,7 +30,14 @@ final class ComposerBarView: UIView, UITextViewDelegate {
     private var hasShownIncompleteStepsInCurrentPlan = false
     private var autoCollapseWork: DispatchWorkItem?
 
-    // Attachment chips
+    // Removable quote preview bar & attachment chips
+    private let quoteWrap = UIView()
+    private let quoteCard = UIView()
+    private let quoteRail = UIView()
+    private let quoteLabel = UILabel()
+    private let quoteClearButton = UIButton(type: .system)
+    private(set) var selectedQuote: String?
+
     private let attachmentsScroll = UIScrollView()
     private let attachmentsStack = UIStackView()
 
@@ -99,7 +106,38 @@ final class ComposerBarView: UIView, UITextViewDelegate {
         stepsSection.addArrangedSubview(stepsScroll)
         stepsSection.addArrangedSubview(stepsDivider)
 
-        // 2) Selected @mentions & image chips
+        // 2a) Removable Quote Preview Bar
+        quoteWrap.isHidden = true
+        quoteWrap.translatesAutoresizingMaskIntoConstraints = false
+
+        quoteCard.backgroundColor = PierTheme.chipFill
+        quoteCard.layer.cornerRadius = 11
+        quoteCard.layer.cornerCurve = .continuous
+        quoteCard.translatesAutoresizingMaskIntoConstraints = false
+        quoteWrap.addSubview(quoteCard)
+
+        quoteRail.backgroundColor = PierTheme.accent
+        quoteRail.layer.cornerRadius = 1.5
+        quoteRail.translatesAutoresizingMaskIntoConstraints = false
+        quoteCard.addSubview(quoteRail)
+
+        quoteLabel.font = .systemFont(ofSize: 12.5)
+        quoteLabel.textColor = PierTheme.textSecondary
+        quoteLabel.numberOfLines = 2
+        quoteLabel.lineBreakMode = .byTruncatingTail
+        quoteLabel.translatesAutoresizingMaskIntoConstraints = false
+        quoteCard.addSubview(quoteLabel)
+
+        var clearCfg = UIButton.Configuration.plain()
+        clearCfg.image = UIImage(systemName: "xmark.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium))
+        clearCfg.baseForegroundColor = PierTheme.textTertiary
+        clearCfg.contentInsets = .zero
+        quoteClearButton.configuration = clearCfg
+        quoteClearButton.addTarget(self, action: #selector(didTapClearQuote), for: .touchUpInside)
+        quoteClearButton.translatesAutoresizingMaskIntoConstraints = false
+        quoteCard.addSubview(quoteClearButton)
+
+        // 2b) Selected @mentions & image chips
         attachmentsScroll.showsHorizontalScrollIndicator = false
         attachmentsScroll.isHidden = true
         attachmentsScroll.contentInset = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
@@ -177,7 +215,7 @@ final class ComposerBarView: UIView, UITextViewDelegate {
         let toolbarWrap = UIView()
         toolbarWrap.addSubview(toolbarRow)
 
-        let cardStack = UIStackView(arrangedSubviews: [stepsSection, attachmentsScroll, inputWrap, toolbarWrap])
+        let cardStack = UIStackView(arrangedSubviews: [stepsSection, quoteWrap, attachmentsScroll, inputWrap, toolbarWrap])
         cardStack.axis = .vertical
         cardStack.spacing = 0
         cardStack.translatesAutoresizingMaskIntoConstraints = false
@@ -220,6 +258,27 @@ final class ComposerBarView: UIView, UITextViewDelegate {
             stepsListStack.widthAnchor.constraint(equalTo: stepsScroll.frameLayoutGuide.widthAnchor, constant: -30),
 
             stepsDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
+            // Quote bar
+            quoteCard.topAnchor.constraint(equalTo: quoteWrap.topAnchor, constant: 8),
+            quoteCard.bottomAnchor.constraint(equalTo: quoteWrap.bottomAnchor, constant: -2),
+            quoteCard.leadingAnchor.constraint(equalTo: quoteWrap.leadingAnchor, constant: 12),
+            quoteCard.trailingAnchor.constraint(equalTo: quoteWrap.trailingAnchor, constant: -12),
+
+            quoteRail.leadingAnchor.constraint(equalTo: quoteCard.leadingAnchor, constant: 9),
+            quoteRail.topAnchor.constraint(equalTo: quoteCard.topAnchor, constant: 7),
+            quoteRail.bottomAnchor.constraint(equalTo: quoteCard.bottomAnchor, constant: -7),
+            quoteRail.widthAnchor.constraint(equalToConstant: 3),
+
+            quoteLabel.leadingAnchor.constraint(equalTo: quoteRail.trailingAnchor, constant: 8),
+            quoteLabel.trailingAnchor.constraint(equalTo: quoteClearButton.leadingAnchor, constant: -6),
+            quoteLabel.topAnchor.constraint(equalTo: quoteCard.topAnchor, constant: 6),
+            quoteLabel.bottomAnchor.constraint(equalTo: quoteCard.bottomAnchor, constant: -6),
+
+            quoteClearButton.trailingAnchor.constraint(equalTo: quoteCard.trailingAnchor, constant: -6),
+            quoteClearButton.centerYAnchor.constraint(equalTo: quoteCard.centerYAnchor),
+            quoteClearButton.widthAnchor.constraint(equalToConstant: 26),
+            quoteClearButton.heightAnchor.constraint(equalToConstant: 26),
 
             // Attachments
             attachmentsScroll.heightAnchor.constraint(equalToConstant: 36),
@@ -547,9 +606,50 @@ final class ComposerBarView: UIView, UITextViewDelegate {
         updateActionButtonAppearance()
     }
 
+    func setQuote(_ rawQuote: String?, focusInput: Bool = true) {
+        let cleaned = rawQuote?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !cleaned.isEmpty else {
+            clearQuote()
+            return
+        }
+        selectedQuote = cleaned
+        let singleLinePreview = cleaned
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .prefix(2)
+            .joined(separator: " ")
+        quoteLabel.text = singleLinePreview
+        if quoteWrap.isHidden {
+            quoteWrap.isHidden = false
+        }
+        updateActionButtonAppearance()
+        onHeightDidChange?()
+        if focusInput {
+            textView.becomeFirstResponder()
+        }
+    }
+
+    func clearQuote() {
+        guard selectedQuote != nil || !quoteWrap.isHidden else { return }
+        selectedQuote = nil
+        quoteLabel.text = nil
+        quoteWrap.isHidden = true
+        updateActionButtonAppearance()
+        onHeightDidChange?()
+    }
+
+    @objc private func didTapClearQuote() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        clearQuote()
+    }
+
     func clearDraft() {
         textView.text = ""
         placeholderLabel.isHidden = false
+        selectedQuote = nil
+        quoteLabel.text = nil
+        quoteWrap.isHidden = true
         selectedMentions.removeAll()
         selectedImages.removeAll()
         rebuildAttachmentBar()
@@ -609,6 +709,7 @@ final class ComposerBarView: UIView, UITextViewDelegate {
 
     private var hasDraftContent: Bool {
         !(textView.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || selectedQuote != nil
             || !selectedMentions.isEmpty
             || !selectedImages.isEmpty
     }
@@ -659,8 +760,9 @@ final class ComposerBarView: UIView, UITextViewDelegate {
         if isInterruptMode && !hasDraftContent {
             onInterrupt?()
         } else {
-            let text = (textView.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            onSend?(text)
+            let rawText = (textView.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let composed = PierUserQuoteParser.composeMessage(quote: selectedQuote, body: rawText)
+            onSend?(composed)
         }
     }
 }

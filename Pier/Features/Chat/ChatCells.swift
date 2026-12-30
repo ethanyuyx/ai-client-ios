@@ -1,10 +1,14 @@
 import UIKit
 
-// MARK: - User Message Cell (Pure Apple iMessage Style Bubble)
+// MARK: - User Message Cell (Pure Apple iMessage Style Bubble + Right-Aligned Quote Card)
 
 final class UserMessageCell: UITableViewCell {
     static let reuseId = "UserMessageCell"
 
+    private let outerStack = UIStackView()
+    private let quoteCard = UIView()
+    private let quoteRail = UIView()
+    private let quoteLabel = UILabel()
     private let bubble = UIView()
     private let textView = UITextView()
     private let timeLabel = UILabel()
@@ -16,22 +20,60 @@ final class UserMessageCell: UITableViewCell {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private static func clipQuotePreview(_ q: String) -> String {
+        let lines = q.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let joined = lines.prefix(3).joined(separator: "\n")
+        if joined.count > 220 {
+            return String(joined.prefix(220)) + "…"
+        }
+        return lines.count > 3 ? (joined + "…") : joined
+    }
+
     private func setupUI() {
         backgroundColor = .clear
         contentView.backgroundColor = .clear
         selectionStyle = .none
 
+        outerStack.axis = .vertical
+        outerStack.alignment = .trailing
+        outerStack.spacing = 4
+        outerStack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(outerStack)
+
+        quoteCard.backgroundColor = PierTheme.cardElevatedFill
+        quoteCard.layer.cornerRadius = 12
+        quoteCard.layer.cornerCurve = .continuous
+        quoteCard.layer.borderWidth = 0.5
+        quoteCard.layer.borderColor = PierTheme.hairlineSeparator.cgColor
+        quoteCard.isHidden = true
+        quoteCard.translatesAutoresizingMaskIntoConstraints = false
+
+        quoteRail.backgroundColor = PierTheme.accent
+        quoteRail.layer.cornerRadius = 1.5
+        quoteRail.translatesAutoresizingMaskIntoConstraints = false
+        quoteCard.addSubview(quoteRail)
+
+        quoteLabel.font = .systemFont(ofSize: 13)
+        quoteLabel.textColor = PierTheme.textSecondary
+        quoteLabel.numberOfLines = 4
+        quoteLabel.lineBreakMode = .byTruncatingTail
+        quoteLabel.translatesAutoresizingMaskIntoConstraints = false
+        quoteCard.addSubview(quoteLabel)
+
         bubble.backgroundColor = PierTheme.imessageBlue
         bubble.layer.cornerRadius = 18
         bubble.layer.cornerCurve = .continuous
         bubble.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(bubble)
 
         textView.backgroundColor = .clear
         textView.isEditable = false
+        textView.isSelectable = true
         textView.isScrollEnabled = false
         textView.textContainerInset = .zero
         textView.textContainer.lineFragmentPadding = 0
+        textView.delegate = PierSelectionMenuDelegate.shared
         textView.dataDetectorTypes = [.link]
         textView.linkTextAttributes = [
             .foregroundColor: UIColor.white,
@@ -44,29 +86,65 @@ final class UserMessageCell: UITableViewCell {
         timeLabel.textColor = PierTheme.textTertiary
         timeLabel.textAlignment = .right
         timeLabel.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(timeLabel)
+
+        outerStack.addArrangedSubview(quoteCard)
+        outerStack.addArrangedSubview(bubble)
+        outerStack.addArrangedSubview(timeLabel)
 
         NSLayoutConstraint.activate([
-            bubble.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
-            bubble.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
-            bubble.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 60),
+            outerStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
+            outerStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
+            outerStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
+            outerStack.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 54),
+
+            quoteRail.leadingAnchor.constraint(equalTo: quoteCard.leadingAnchor, constant: 10),
+            quoteRail.topAnchor.constraint(equalTo: quoteCard.topAnchor, constant: 8),
+            quoteRail.bottomAnchor.constraint(equalTo: quoteCard.bottomAnchor, constant: -8),
+            quoteRail.widthAnchor.constraint(equalToConstant: 3),
+
+            quoteLabel.leadingAnchor.constraint(equalTo: quoteRail.trailingAnchor, constant: 8),
+            quoteLabel.trailingAnchor.constraint(equalTo: quoteCard.trailingAnchor, constant: -11),
+            quoteLabel.topAnchor.constraint(equalTo: quoteCard.topAnchor, constant: 7),
+            quoteLabel.bottomAnchor.constraint(equalTo: quoteCard.bottomAnchor, constant: -7),
 
             textView.topAnchor.constraint(equalTo: bubble.topAnchor, constant: 9),
             textView.bottomAnchor.constraint(equalTo: bubble.bottomAnchor, constant: -9),
             textView.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 14),
-            textView.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -14),
-
-            timeLabel.topAnchor.constraint(equalTo: bubble.bottomAnchor, constant: 3),
-            timeLabel.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -4),
-            timeLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
+            textView.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -14)
         ])
     }
 
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            quoteCard.layer.borderColor = PierTheme.hairlineSeparator.cgColor
+        }
+    }
+
     func configure(message: PierMessage) {
+        let split = PierUserQuoteParser.split(message.safeText)
+        if let q = split.quote, !q.isEmpty {
+            let qp = NSMutableParagraphStyle()
+            qp.lineSpacing = 2.5
+            quoteLabel.attributedText = NSAttributedString(
+                string: Self.clipQuotePreview(q),
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: 13, weight: .regular),
+                    .foregroundColor: PierTheme.textSecondary,
+                    .paragraphStyle: qp
+                ]
+            )
+            quoteCard.isHidden = false
+        } else {
+            quoteLabel.attributedText = nil
+            quoteCard.isHidden = true
+        }
+
+        let bodyStr = split.body.isEmpty ? (split.quote != nil ? "（仅引用）" : " ") : split.body
         let p = NSMutableParagraphStyle()
         p.lineSpacing = 3
         textView.attributedText = NSAttributedString(
-            string: message.safeText,
+            string: bodyStr,
             attributes: [
                 .font: UIFont.systemFont(ofSize: 15.5, weight: .regular),
                 .foregroundColor: UIColor.white,

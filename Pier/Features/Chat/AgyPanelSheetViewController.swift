@@ -6,6 +6,8 @@ final class AgyPanelSheetViewController: UIViewController {
     private let sessionId: String
     private let sessionTitle: String
     private var pendingTargetConversationId: String?
+    private var pendingNewSideChatQuote: String?
+    private var startNewSideChatOnAppear: Bool
 
     private var overview: AgyPanelOverview?
     private var selectedSegment: Int = 0
@@ -16,10 +18,17 @@ final class AgyPanelSheetViewController: UIViewController {
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let emptyLabel = UILabel()
 
-    init(sessionId: String, sessionTitle: String, initialConversationTargetId: String? = nil) {
+    init(
+        sessionId: String,
+        sessionTitle: String,
+        initialConversationTargetId: String? = nil,
+        startSideChatWithQuote: String? = nil
+    ) {
         self.sessionId = sessionId
         self.sessionTitle = sessionTitle
         self.pendingTargetConversationId = initialConversationTargetId
+        self.pendingNewSideChatQuote = startSideChatWithQuote
+        self.startNewSideChatOnAppear = (startSideChatWithQuote != nil)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -31,12 +40,7 @@ final class AgyPanelSheetViewController: UIViewController {
         navigationItem.title = "Agy 面板"
         navigationItem.subtitle = sessionTitle
         navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(didClose))
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
-            image: UIImage(systemName: "arrow.clockwise"),
-            style: .plain,
-            target: self,
-            action: #selector(didRefresh)
-        )
+        updateRightNavButtons()
 
         segmented.selectedSegmentIndex = 0
         segmented.addTarget(self, action: #selector(segmentChanged), for: .valueChanged)
@@ -83,12 +87,63 @@ final class AgyPanelSheetViewController: UIViewController {
         ])
 
         loadOverview()
+        if startNewSideChatOnAppear {
+            startNewSideChatOnAppear = false
+            let quote = pendingNewSideChatQuote
+            pendingNewSideChatQuote = nil
+            pushStartSideChatComposer(quotedText: quote, animated: false)
+        }
+    }
+
+    private func updateRightNavButtons() {
+        let refreshItem = UIBarButtonItem(
+            image: UIImage(systemName: "arrow.clockwise"),
+            style: .plain,
+            target: self,
+            action: #selector(didRefresh)
+        )
+        if selectedSegment == 0 {
+            let addItem = UIBarButtonItem(
+                barButtonSystemItem: .add,
+                target: self,
+                action: #selector(didTapNewSideChat)
+            )
+            navigationItem.rightBarButtonItems = [addItem, refreshItem]
+        } else {
+            navigationItem.rightBarButtonItems = [refreshItem]
+        }
+    }
+
+    @objc private func didTapNewSideChat() {
+        pushStartSideChatComposer(quotedText: nil, animated: true)
+    }
+
+    private func pushStartSideChatComposer(quotedText: String?, animated: Bool) {
+        let composeVC = AgyStartSideChatViewController(
+            sessionId: sessionId,
+            quotedText: quotedText
+        ) { [weak self] created in
+            guard let self else { return }
+            self.selectedSegment = 0
+            self.segmented.selectedSegmentIndex = 0
+            self.updateRightNavButtons()
+            self.loadOverview()
+            let detailVC = AgyTranscriptDetailViewController(
+                sessionId: self.sessionId,
+                targetId: created.targetId,
+                targetKind: "side_question",
+                title: created.title ?? "Side Chat"
+            )
+            self.navigationController?.setViewControllers([self, detailVC], animated: true)
+        }
+        navigationController?.pushViewController(composeVC, animated: animated)
     }
 
     @objc private func didClose() { dismiss(animated: true) }
     @objc private func didRefresh() { loadOverview() }
     @objc private func segmentChanged() {
         selectedSegment = segmented.selectedSegmentIndex
+        updateRightNavButtons()
         updateUI()
     }
 
@@ -106,9 +161,16 @@ final class AgyPanelSheetViewController: UIViewController {
                     self.segmented.setTitle("Side Chat (\(ov.counts.sideQuestions))", forSegmentAt: 0)
                     self.segmented.setTitle("Sub (\(ov.counts.subagents))", forSegmentAt: 1)
                     self.segmented.setTitle("文档 (\(ov.counts.artifacts))", forSegmentAt: 2)
-                    if ov.counts.sideQuestions == 0 {
-                        if ov.counts.subagents > 0 { self.segmented.selectedSegmentIndex = 1; self.selectedSegment = 1 }
-                        else if ov.counts.artifacts > 0 { self.segmented.selectedSegmentIndex = 2; self.selectedSegment = 2 }
+                    if ov.counts.sideQuestions == 0 && (self.navigationController?.viewControllers.count ?? 1) <= 1 {
+                        if ov.counts.subagents > 0 {
+                            self.segmented.selectedSegmentIndex = 1
+                            self.selectedSegment = 1
+                            self.updateRightNavButtons()
+                        } else if ov.counts.artifacts > 0 {
+                            self.segmented.selectedSegmentIndex = 2
+                            self.selectedSegment = 2
+                            self.updateRightNavButtons()
+                        }
                     }
                     self.updateUI()
                     if let targetId = self.pendingTargetConversationId?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -231,6 +293,192 @@ extension AgyPanelSheetViewController: UITableViewDataSource, UITableViewDelegat
                 title: item.name
             )
             navigationController?.pushViewController(vc, animated: true)
+        }
+    }
+}
+
+// MARK: - New Side Chat Composer (with Optional Quoted Text Card)
+
+private final class AgyStartSideChatViewController: UIViewController, UITextViewDelegate {
+    private let sessionId: String
+    private let quotedText: String?
+    private let onCreated: (AgyCreateSideChatResponse) -> Void
+
+    private let quoteCard = UIView()
+    private let quoteRail = UIView()
+    private let quoteLabel = UILabel()
+    private let inputCard = UIView()
+    private let textView = UITextView()
+    private let placeholderLabel = UILabel()
+    private let errorLabel = UILabel()
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private var sendBarItem: UIBarButtonItem!
+    private var isSubmitting = false
+
+    init(
+        sessionId: String,
+        quotedText: String?,
+        onCreated: @escaping (AgyCreateSideChatResponse) -> Void
+    ) {
+        self.sessionId = sessionId
+        let trimmed = quotedText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.quotedText = (trimmed?.isEmpty == false) ? trimmed : nil
+        self.onCreated = onCreated
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = PierTheme.canvasBase
+        navigationItem.title = "开启 Side Chat"
+        sendBarItem = UIBarButtonItem(title: "发送", style: .done, target: self, action: #selector(didTapSubmit))
+        sendBarItem.isEnabled = false
+        navigationItem.rightBarButtonItem = sendBarItem
+
+        let vStack = UIStackView()
+        vStack.axis = .vertical
+        vStack.spacing = 12
+        vStack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(vStack)
+
+        if let q = quotedText {
+            quoteCard.backgroundColor = PierTheme.cardElevatedFill
+            quoteCard.layer.cornerRadius = 12
+            quoteCard.layer.cornerCurve = .continuous
+            quoteCard.layer.borderWidth = 0.5
+            quoteCard.layer.borderColor = PierTheme.hairlineSeparator.cgColor
+            quoteCard.translatesAutoresizingMaskIntoConstraints = false
+
+            quoteRail.backgroundColor = PierTheme.accent
+            quoteRail.layer.cornerRadius = 1.5
+            quoteRail.translatesAutoresizingMaskIntoConstraints = false
+            quoteCard.addSubview(quoteRail)
+
+            quoteLabel.font = .systemFont(ofSize: 13)
+            quoteLabel.textColor = PierTheme.textSecondary
+            quoteLabel.numberOfLines = 5
+            quoteLabel.lineBreakMode = .byTruncatingTail
+            quoteLabel.text = q
+            quoteLabel.translatesAutoresizingMaskIntoConstraints = false
+            quoteCard.addSubview(quoteLabel)
+
+            NSLayoutConstraint.activate([
+                quoteRail.leadingAnchor.constraint(equalTo: quoteCard.leadingAnchor, constant: 11),
+                quoteRail.topAnchor.constraint(equalTo: quoteCard.topAnchor, constant: 10),
+                quoteRail.bottomAnchor.constraint(equalTo: quoteCard.bottomAnchor, constant: -10),
+                quoteRail.widthAnchor.constraint(equalToConstant: 3),
+
+                quoteLabel.leadingAnchor.constraint(equalTo: quoteRail.trailingAnchor, constant: 9),
+                quoteLabel.trailingAnchor.constraint(equalTo: quoteCard.trailingAnchor, constant: -12),
+                quoteLabel.topAnchor.constraint(equalTo: quoteCard.topAnchor, constant: 9),
+                quoteLabel.bottomAnchor.constraint(equalTo: quoteCard.bottomAnchor, constant: -9)
+            ])
+            vStack.addArrangedSubview(quoteCard)
+        }
+
+        inputCard.backgroundColor = PierTheme.cardElevatedFill
+        inputCard.layer.cornerRadius = 14
+        inputCard.layer.cornerCurve = .continuous
+        inputCard.layer.borderWidth = 0.5
+        inputCard.layer.borderColor = PierTheme.hairlineSeparator.cgColor
+        inputCard.translatesAutoresizingMaskIntoConstraints = false
+
+        textView.backgroundColor = .clear
+        textView.font = .systemFont(ofSize: 15.5)
+        textView.textColor = PierTheme.textPrimary
+        textView.delegate = self
+        textView.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
+        textView.translatesAutoresizingMaskIntoConstraints = false
+        inputCard.addSubview(textView)
+
+        placeholderLabel.text = "输入要在 Side Chat 中提问的内容（不打断主会话）…"
+        placeholderLabel.font = .systemFont(ofSize: 15)
+        placeholderLabel.textColor = PierTheme.textTertiary
+        placeholderLabel.numberOfLines = 2
+        placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
+        inputCard.addSubview(placeholderLabel)
+
+        NSLayoutConstraint.activate([
+            inputCard.heightAnchor.constraint(equalToConstant: 140),
+            textView.topAnchor.constraint(equalTo: inputCard.topAnchor),
+            textView.bottomAnchor.constraint(equalTo: inputCard.bottomAnchor),
+            textView.leadingAnchor.constraint(equalTo: inputCard.leadingAnchor),
+            textView.trailingAnchor.constraint(equalTo: inputCard.trailingAnchor),
+
+            placeholderLabel.topAnchor.constraint(equalTo: inputCard.topAnchor, constant: 12),
+            placeholderLabel.leadingAnchor.constraint(equalTo: inputCard.leadingAnchor, constant: 15),
+            placeholderLabel.trailingAnchor.constraint(equalTo: inputCard.trailingAnchor, constant: -15)
+        ])
+        vStack.addArrangedSubview(inputCard)
+
+        errorLabel.font = .systemFont(ofSize: 12.5)
+        errorLabel.textColor = PierTheme.dangerRed
+        errorLabel.numberOfLines = 0
+        errorLabel.isHidden = true
+        vStack.addArrangedSubview(errorLabel)
+
+        spinner.hidesWhenStopped = true
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(spinner)
+
+        NSLayoutConstraint.activate([
+            vStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 14),
+            vStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            vStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+
+            spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            spinner.topAnchor.constraint(equalTo: vStack.bottomAnchor, constant: 18)
+        ])
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if !isSubmitting {
+            textView.becomeFirstResponder()
+        }
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        let trimmed = (textView.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        placeholderLabel.isHidden = !textView.text.isEmpty
+        sendBarItem.isEnabled = !trimmed.isEmpty && !isSubmitting
+    }
+
+    @objc private func didTapSubmit() {
+        let question = (textView.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty, !isSubmitting else { return }
+
+        isSubmitting = true
+        errorLabel.isHidden = true
+        textView.isEditable = false
+        sendBarItem.isEnabled = false
+        spinner.startAnimating()
+
+        Task {
+            do {
+                let res = try await PierAPIClient.shared.createAgySideChat(
+                    sessionId: sessionId,
+                    quotedText: quotedText,
+                    text: question
+                )
+                await MainActor.run {
+                    self.spinner.stopAnimating()
+                    self.isSubmitting = false
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    self.onCreated(res)
+                }
+            } catch {
+                await MainActor.run {
+                    self.spinner.stopAnimating()
+                    self.isSubmitting = false
+                    self.textView.isEditable = true
+                    self.sendBarItem.isEnabled = true
+                    self.errorLabel.text = "创建失败：\(error.localizedDescription)"
+                    self.errorLabel.isHidden = false
+                }
+            }
         }
     }
 }

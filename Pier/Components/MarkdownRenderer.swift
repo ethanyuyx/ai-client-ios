@@ -1,5 +1,81 @@
 import UIKit
 
+protocol PierSelectionContextProviding: AnyObject {
+    var canQuoteSelection: Bool { get }
+    var canStartSideChatFromSelection: Bool { get }
+}
+
+final class PierSelectionMenuDelegate: NSObject, UITextViewDelegate {
+    static let shared = PierSelectionMenuDelegate()
+
+    private static func resolveContext(from view: UIView) -> PierSelectionContextProviding? {
+        var responder: UIResponder? = view
+        while let current = responder {
+            if let provider = current as? PierSelectionContextProviding {
+                return provider
+            }
+            responder = current.next
+        }
+        return nil
+    }
+
+    static func buildSelectionMenu(
+        for textView: UITextView,
+        range: NSRange,
+        suggestedActions: [UIMenuElement]
+    ) -> UIMenu? {
+        guard range.length > 0,
+              let ctx = resolveContext(from: textView),
+              ctx.canQuoteSelection else {
+            return UIMenu(children: suggestedActions)
+        }
+        let ns = (textView.text ?? "") as NSString
+        guard range.location != NSNotFound, range.location + range.length <= ns.length else {
+            return UIMenu(children: suggestedActions)
+        }
+        let selected = ns.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !selected.isEmpty else {
+            return UIMenu(children: suggestedActions)
+        }
+
+        var customActions: [UIAction] = [
+            UIAction(title: "引用", image: UIImage(systemName: "text.quote")) { [weak textView] _ in
+                textView?.selectedTextRange = nil
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                NotificationCenter.default.post(
+                    name: .pierQuoteSelectionRequested,
+                    object: textView,
+                    userInfo: ["text": selected]
+                )
+            }
+        ]
+        if ctx.canStartSideChatFromSelection {
+            customActions.append(
+                UIAction(title: "Side Chat", image: UIImage(systemName: "sidebar.right")) { [weak textView] _ in
+                    textView?.selectedTextRange = nil
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    NotificationCenter.default.post(
+                        name: .pierStartSideChatRequested,
+                        object: textView,
+                        userInfo: ["text": selected]
+                    )
+                }
+            )
+        }
+
+        let leadingGroup = UIMenu(title: "", options: .displayInline, children: customActions)
+        return UIMenu(children: [leadingGroup] + suggestedActions)
+    }
+
+    func textView(
+        _ textView: UITextView,
+        editMenuForTextIn range: NSRange,
+        suggestedActions: [UIMenuElement]
+    ) -> UIMenu? {
+        Self.buildSelectionMenu(for: textView, range: range, suggestedActions: suggestedActions)
+    }
+}
+
 extension NSAttributedString.Key {
     static let pierInlineCode = NSAttributedString.Key("pierInlineCode")
 }
@@ -61,6 +137,14 @@ final class PierMarkdownTextView: UITextView, UITextViewDelegate {
             }
         }
         return defaultAction
+    }
+
+    func textView(
+        _ textView: UITextView,
+        editMenuForTextIn range: NSRange,
+        suggestedActions: [UIMenuElement]
+    ) -> UIMenu? {
+        PierSelectionMenuDelegate.buildSelectionMenu(for: textView, range: range, suggestedActions: suggestedActions)
     }
 
     override var attributedText: NSAttributedString! {
@@ -549,6 +633,24 @@ final class PierBlockquoteView: UIView {
 
 // MARK: - Native Scrollable Code Block View (Zero Line-Wrapping + Language Header + Copy)
 
+private final class PierSelectableCodeTextView: UITextView {
+    override var intrinsicContentSize: CGSize {
+        guard let attr = attributedText, attr.length > 0 else {
+            return CGSize(width: 24, height: 18)
+        }
+        let rect = attr.boundingRect(
+            with: CGSize(width: 24_000, height: 100_000),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            context: nil
+        )
+        return CGSize(width: ceil(rect.width) + 4, height: ceil(rect.height) + 2)
+    }
+
+    override var attributedText: NSAttributedString! {
+        didSet { invalidateIntrinsicContentSize() }
+    }
+}
+
 final class PierCodeBlockView: UIView {
     private let codeLanguage: String?
     private let codeText: String
@@ -557,7 +659,7 @@ final class PierCodeBlockView: UIView {
     private let copyButton = UIButton(type: .system)
     private let headerDivider = UIView()
     private let scrollView = UIScrollView()
-    private let codeLabel = UILabel()
+    private let codeTextView = PierSelectableCodeTextView()
 
     init(language: String?, code: String) {
         self.codeLanguage = language
@@ -614,13 +716,20 @@ final class PierCodeBlockView: UIView {
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scrollView)
 
+        codeTextView.backgroundColor = .clear
+        codeTextView.isEditable = false
+        codeTextView.isSelectable = true
+        codeTextView.isScrollEnabled = false
+        codeTextView.textContainerInset = .zero
+        codeTextView.textContainer.lineFragmentPadding = 0
+        codeTextView.textContainer.widthTracksTextView = false
+        codeTextView.textContainer.size = CGSize(width: 24_000, height: 100_000)
+        codeTextView.delegate = PierSelectionMenuDelegate.shared
         applyHighlightedCode()
-        codeLabel.numberOfLines = 0
-        codeLabel.lineBreakMode = .byClipping
-        codeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        codeLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-        codeLabel.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.addSubview(codeLabel)
+        codeTextView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        codeTextView.setContentCompressionResistancePriority(.required, for: .vertical)
+        codeTextView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.addSubview(codeTextView)
 
         NSLayoutConstraint.activate([
             headerBar.topAnchor.constraint(equalTo: topAnchor),
@@ -644,10 +753,10 @@ final class PierCodeBlockView: UIView {
             scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            codeLabel.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 10),
-            codeLabel.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -11),
-            codeLabel.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 12),
-            codeLabel.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -12),
+            codeTextView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 10),
+            codeTextView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -11),
+            codeTextView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 12),
+            codeTextView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -12),
 
             scrollView.frameLayoutGuide.heightAnchor.constraint(equalTo: scrollView.contentLayoutGuide.heightAnchor)
         ])
@@ -665,7 +774,7 @@ final class PierCodeBlockView: UIView {
         let p = NSMutableParagraphStyle()
         p.lineSpacing = 3
         let isDark = (traitCollection.userInterfaceStyle != .light)
-        codeLabel.attributedText = PierSyntaxHighlighter.highlightAttributedString(
+        codeTextView.attributedText = PierSyntaxHighlighter.highlightAttributedString(
             code: codeText,
             languageHint: codeLanguage,
             font: monoFont,

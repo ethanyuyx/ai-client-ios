@@ -1,7 +1,7 @@
 import UIKit
 import PhotosUI
 
-final class SessionDetailViewController: UIViewController {
+final class SessionDetailViewController: UIViewController, PierSelectionContextProviding {
     private enum RowItem {
         case message(PierMessage)
         case workGroup(id: String, steps: [PierMessage], isRunning: Bool, timing: PierWorkGroupTiming)
@@ -137,6 +137,18 @@ final class SessionDetailViewController: UIViewController {
             name: .pierOpenConversationLinkRequested,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleQuoteSelectionNotification(_:)),
+            name: .pierQuoteSelectionRequested,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleStartSideChatSelectionNotification(_:)),
+            name: .pierStartSideChatRequested,
+            object: nil
+        )
         if pendingCreation != nil {
             refreshModelChip()
             composerBar.setBusy(true)
@@ -195,12 +207,57 @@ final class SessionDetailViewController: UIViewController {
         topMostPresenter.present(nav, animated: true)
     }
 
+    @objc private func handleQuoteSelectionNotification(_ note: Notification) {
+        guard viewIfLoaded?.window != nil else { return }
+        if let srcView = note.object as? UIView, !srcView.isDescendant(of: view) {
+            return
+        }
+        guard let txt = (note.userInfo?["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !txt.isEmpty else { return }
+        composerBar.setQuote(txt, focusInput: true)
+    }
+
+    @objc private func handleStartSideChatSelectionNotification(_ note: Notification) {
+        guard viewIfLoaded?.window != nil, !session.id.hasPrefix("pending-") else { return }
+        if let srcView = note.object as? UIView, !srcView.isDescendant(of: view) {
+            return
+        }
+        guard let txt = (note.userInfo?["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !txt.isEmpty else { return }
+        guard canStartSideChatFromSelection else {
+            composerBar.setQuote(txt, focusInput: true)
+            return
+        }
+        let panel = AgyPanelSheetViewController(
+            sessionId: session.id,
+            sessionTitle: session.displayTitle,
+            startSideChatWithQuote: txt
+        )
+        let nav = UINavigationController(rootViewController: panel)
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.selectedDetentIdentifier = .large
+            sheet.prefersGrabberVisible = true
+        }
+        topMostPresenter.present(nav, animated: true)
+    }
+
     private var topMostPresenter: UIViewController {
         var top: UIViewController = self
         while let next = top.presentedViewController, !next.isBeingDismissed {
             top = next
         }
         return top
+    }
+
+    var canQuoteSelection: Bool {
+        !isCreatingSession && pendingCreation == nil
+    }
+
+    var canStartSideChatFromSelection: Bool {
+        guard !session.id.hasPrefix("pending-") else { return false }
+        let lower = (session.agent ?? "").lowercased()
+        return lower.contains("agy") || lower.contains("antigravity")
     }
 
     deinit {
@@ -643,9 +700,17 @@ final class SessionDetailViewController: UIViewController {
                     self.approvals = fetchedApprovals
 
                     if let opt = self.optimisticUserMessage {
-                        let optText = opt.safeText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let serverHasUser = d.messages.contains {
-                            $0.role == "user" && $0.safeText.trimmingCharacters(in: .whitespacesAndNewlines) == optText
+                        let optBody = PierUserQuoteParser.split(opt.safeText).body.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let optFull = opt.safeText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let serverHasUser = d.messages.contains { msg in
+                            guard msg.role == "user" else { return false }
+                            let raw = msg.safeText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if raw == optFull { return true }
+                            if !optBody.isEmpty,
+                               PierUserQuoteParser.split(raw).body.trimmingCharacters(in: .whitespacesAndNewlines) == optBody {
+                                return true
+                            }
+                            return false
                         }
                         if serverHasUser || d.messages.count > self.preSendMessageCount {
                             self.optimisticUserMessage = nil
