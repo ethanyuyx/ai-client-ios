@@ -1,0 +1,107 @@
+name: Pier
+options:
+  bundleIdPrefix: app.pier
+  developmentLanguage: zh-Hans
+  deploymentTarget:
+    iOS: "26.0"
+    macOS: "14.0"
+  fileTypes:
+    icon:
+      file: true
+      buildPhase: resources
+  postGenCommand: python3 scripts/fix_icon_filetype.py
+
+settings:
+  base:
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_DEBUG_DYLIB: NO
+
+targets:
+  Pier:
+    type: application
+    platform: iOS
+    sources:
+      - path: Pier
+        excludes:
+          - Info.plist
+    info:
+      path: Pier/Info.plist
+      properties:
+        CFBundleDisplayName: Pier
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default Configuration
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).SceneDelegate
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: "Pier 需要访问局域网内的 AI Pier 节点。"
+        NSPhotoLibraryUsageDescription: "选择图片发送给 Agent 会话。"
+        CFBundleURLTypes:
+          - CFBundleURLName: app.pier.ios
+            CFBundleURLSchemes:
+              - pier
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1"
+        PRODUCT_BUNDLE_IDENTIFIER: app.pier.ios
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_FILE: Pier/Info.plist
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+  PierMac:
+    type: application
+    platform: macOS
+    sources:
+      - path: PierMac
+        excludes:
+          - Info.plist
+          - PierMac.entitlements
+      - path: Pier/Models
+      - path: Pier/Services
+      - path: Pier/Assets.xcassets
+      - path: Pier/AppIcon.icon
+    info:
+      path: PierMac/Info.plist
+      properties:
+        CFBundleDisplayName: Pier
+        CFBundleName: Pier
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: "14.0"
+        NSPrincipalClass: NSApplication
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true
+        CFBundleURLTypes:
+          - CFBundleURLName: app.pier.mac
+            CFBundleURLSchemes:
+              - pier
+    entitlements:
+      path: PierMac/PierMac.entitlements
+      properties:
+        com.apple.security.app-sandbox: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.pier.mac
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_FILE: PierMac/Info.plist
+        CODE_SIGN_ENTITLEMENTS: PierMac/PierMac.entitlements
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        DEVELOPMENT_TEAM: ""
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        COMBINE_HIDPI_IMAGES: YES

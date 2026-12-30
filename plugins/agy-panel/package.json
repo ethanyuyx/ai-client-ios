@@ -1,0 +1,14 @@
+{
+  "name": "pier-plugin-agy-panel",
+  "version": "0.1.0",
+  "description": "PierPlugin v1 exposing Antigravity Side Questions (side chat), Sub-agents (child agents), and Brain Artifacts via cross-device node() RPC and authenticated HTTP APIs.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "import": "./src/index.js"
+    }
+  },
+  "engines": {
+    "node": ">=24.12"
+  }
+}

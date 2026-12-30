@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <defs>
+    <clipPath id="agy_clip">
+      <path d="M 21.751 22.607 C 23.091 23.612 25.101 22.942 23.259 21.099 C 17.73 15.74 18.904 1 12.037 1 C 5.17 1 6.342 15.74 0.815 21.1 C -1.195 23.109 0.982 23.611 2.322 22.606 C 7.514 19.089 7.179 12.892 12.037 12.892 C 16.894 12.892 16.559 19.089 21.751 22.607 Z"/>
+    </clipPath>
+    <linearGradient id="agy_base" x1="12" y1="23" x2="12" y2="1" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3186FF"/>
+      <stop offset="55%" stop-color="#3B8BFF"/>
+      <stop offset="100%" stop-color="#5B9BFF"/>
+    </linearGradient>
+    <radialGradient id="agy_red" cx="17.2" cy="5.0" r="8.2" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FC413D" stop-opacity="1"/>
+      <stop offset="55%" stop-color="#FC413D" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#FC413D" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="agy_yellow" cx="10.2" cy="2.0" r="7.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FBBC04" stop-opacity="1"/>
+      <stop offset="50%" stop-color="#FFE033" stop-opacity="0.78"/>
+      <stop offset="100%" stop-color="#FBBC04" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="agy_green" cx="4.8" cy="9.5" r="7.6" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00B95C" stop-opacity="1"/>
+      <stop offset="52%" stop-color="#00B95C" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#00B95C" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="agy_blue_low" cx="12.0" cy="18.5" r="10.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3186FF" stop-opacity="0.95"/>
+      <stop offset="65%" stop-color="#3186FF" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#3186FF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g clip-path="url(#agy_clip)">
+    <rect x="0" y="0" width="24" height="24" fill="url(#agy_base)"/>
+    <rect x="0" y="0" width="24" height="24" fill="url(#agy_green)"/>
+    <rect x="0" y="0" width="24" height="24" fill="url(#agy_yellow)"/>
+    <rect x="0" y="0" width="24" height="24" fill="url(#agy_red)"/>
+    <rect x="0" y="0" width="24" height="24" fill="url(#agy_blue_low)"/>
+  </g>
+</svg>
