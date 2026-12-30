@@ -1252,10 +1252,24 @@ final class MacAgyInspectorViewController: NSViewController, WKNavigationDelegat
             }
         }
 
+        if art.encoding == "utf8", !art.content.isEmpty {
+            artRawScroll.isHidden = true
+            artWebView.isHidden = false
+            let html = PierDocumentHTMLBuilder.buildCodeViewerHTML(
+                art: art,
+                lineRange: AgyArtifactContentResponse.parseLineFragment(currentFileFragment),
+                isDark: isEffectiveDarkAppearance,
+                customFontFamily: MacTypography.customFontFamily,
+                codeFontSize: MacTypography.codeFontSize
+            )
+            artWebView.loadHTMLString(html, baseURL: URL(string: "about:blank"))
+            return
+        }
+
         artWebView.isHidden = true
         artRawScroll.isHidden = false
         artRawTextView.font = MacTypography.codeFont()
-        artRawTextView.string = art.content.isEmpty ? "不支持文本预览的二进制文件（\(art.mimeType)，\(art.sizeBytes) B）" : art.content
+        artRawTextView.string = "不支持文本预览的二进制文件（\(art.mimeType)，\(art.sizeBytes) B）"
         scrollRawTextToLineFragmentIfNeeded()
     }
 

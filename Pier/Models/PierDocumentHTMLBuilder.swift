@@ -149,6 +149,152 @@ enum PierDocumentHTMLBuilder {
         """
     }
 
+    // MARK: - Syntax-Highlighted Code & Raw Source Viewer (macOS Right Panel & iOS Sheet)
+
+    private static let feishuInlineSVG = #"<svg class="inline-feishu-icon" width="1em" height="1em" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" data-icon="FileLinkWordOutlined"><path d="M4 3h12.595c.93 0 1.806.355 2.439.96A3.07 3.07 0 0 1 20 6.176V21H7.405a3.53 3.53 0 0 1-2.439-.96A3.068 3.068 0 0 1 4 17.823V3ZM3 1a1 1 0 0 0-1 1v15.823c0 1.373.57 2.69 1.583 3.66A5.529 5.529 0 0 0 7.405 23H21a1 1 0 0 0 1-1V6.176a5.07 5.07 0 0 0-1.583-3.66A5.53 5.53 0 0 0 16.595 1H3Z" fill="currentColor"></path><path d="M6.75 8a1 1 0 0 1 1-1h8.5a1 1 0 1 1 0 2h-8.5a1 1 0 0 1-1-1Zm0 4a1 1 0 0 1 1-1h8.5a1 1 0 1 1 0 2h-8.5a1 1 0 0 1-1-1Zm0 4a1 1 0 0 1 1-1h4.5a1 1 0 1 1 0 2h-4.5a1 1 0 0 1-1-1Z" fill="currentColor"></path></svg>"#
+
+    static func buildCodeViewerHTML(
+        art: AgyArtifactContentResponse,
+        lineRange: (start: Int, end: Int)? = nil,
+        isDark: Bool,
+        customFontFamily: String = "",
+        codeFontSize: CGFloat = 13.0
+    ) -> String {
+        let highlightedLines = PierSyntaxHighlighter.highlightLinesHTML(
+            code: art.content,
+            languageHint: art.name
+        )
+
+        let bg = isDark ? "#0d0e11" : "#ffffff"
+        let fg = isDark ? "#e6edf3" : "#1f2328"
+        let gutterBg = isDark ? "#0d0e11" : "#ffffff"
+        let gutterFg = isDark ? "#5c6473" : "#8c959f"
+        let gutterBorder = isDark ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.06)"
+        let hlRowBg = isDark ? "rgba(86, 156, 214, 0.16)" : "rgba(11, 99, 206, 0.10)"
+        let hlGutterBg = isDark ? "#172636" : "#e8f2ff"
+        let hlGutterFg = isDark ? "#8cc4ff" : "#0b63ce"
+        let hlAccent = isDark ? "#58a6ff" : "#0b63ce"
+        let selectionBg = isDark ? "rgba(88, 166, 255, 0.28)" : "rgba(11, 99, 206, 0.20)"
+
+        let customFontCSS = customFontFamily.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? ""
+            : "\"\(escapeCSSString(customFontFamily))\","
+
+        var rowsHTML = ""
+        rowsHTML.reserveCapacity(art.content.utf8.count + highlightedLines.count * 68)
+        for (idx, lineHTML) in highlightedLines.enumerated() {
+            let lineNo = idx + 1
+            let isHL: Bool
+            if let r = lineRange {
+                isHL = (lineNo >= r.start && lineNo <= r.end)
+            } else {
+                isHL = false
+            }
+            let rowCls = isHL ? " class=\"hl\"" : ""
+            let body = lineHTML.isEmpty ? "&#8203;" : lineHTML
+            rowsHTML += "<tr id=\"L\(lineNo)\"\(rowCls)><td class=\"ln\">\(lineNo)</td><td class=\"lc\">\(body)</td></tr>\n"
+        }
+
+        let scrollTargetLine = lineRange?.start ?? 0
+        let truncatedBanner = art.truncated
+            ? "<div class=\"trunc-note\">已加载前 \(art.content.utf8.count / 1024) KB 预览（原文件共 \(art.sizeBytes / 1024) KB）</div>"
+            : ""
+
+        return """
+        <!doctype html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
+        <style>
+          * { box-sizing: border-box; }
+          html, body {
+            margin: 0; padding: 0;
+            background: \(bg); color: \(fg);
+            font-family: \(customFontCSS) "SF Mono", ui-monospace, Menlo, Monaco, monospace;
+            font-size: \(String(format: "%.1f", codeFontSize))px;
+            line-height: 1.56;
+            -webkit-font-smoothing: antialiased;
+            -webkit-text-size-adjust: 100%;
+          }
+          ::selection { background: \(selectionBg); }
+          .code-scroll {
+            width: 100%;
+            padding: 10px 0 28px 0;
+          }
+          table.code-table {
+            width: 100%;
+            border-collapse: collapse;
+            border-spacing: 0;
+            tab-size: 4;
+          }
+          td.ln {
+            position: sticky;
+            left: 0;
+            z-index: 2;
+            width: 1%;
+            min-width: 44px;
+            padding: 0 12px 0 12px;
+            text-align: right;
+            vertical-align: top;
+            color: \(gutterFg);
+            background: \(gutterBg);
+            border-right: 0.5px solid \(gutterBorder);
+            font-variant-numeric: tabular-nums;
+            user-select: none;
+            -webkit-user-select: none;
+            white-space: nowrap;
+          }
+          td.lc {
+            padding: 0 18px 0 14px;
+            vertical-align: top;
+            white-space: pre;
+            color: \(fg);
+          }
+          tr.hl td.lc {
+            background: \(hlRowBg);
+          }
+          tr.hl td.ln {
+            background: \(hlGutterBg);
+            color: \(hlGutterFg);
+            font-weight: 600;
+            box-shadow: inset 2.5px 0 0 \(hlAccent);
+          }
+          .trunc-note {
+            margin: 8px 14px 0 14px;
+            padding: 6px 10px;
+            font-size: 11.5px;
+            opacity: 0.72;
+          }
+        \(PierSyntaxHighlighter.syntaxCSS(isDark: isDark))
+        </style>
+        </head>
+        <body>
+          <div class="code-scroll">
+            <table class="code-table"><tbody>
+        \(rowsHTML)
+            </tbody></table>
+            \(truncatedBanner)
+          </div>
+          <script>
+            (function() {
+              const target = \(scrollTargetLine);
+              if (target > 0) {
+                const el = document.getElementById('L' + target);
+                if (el) {
+                  requestAnimationFrame(function() {
+                    el.scrollIntoView({ block: 'center', behavior: 'instant' });
+                  });
+                }
+              }
+            })();
+          </script>
+        </body>
+        </html>
+        """
+    }
+
     // MARK: - Rich GFM Markdown Document HTML Builder
 
     static func buildMarkdownHTML(
@@ -341,6 +487,15 @@ enum PierDocumentHTMLBuilder {
             max-height: none;
             border-radius: 8px;
           }
+          .inline-feishu-icon {
+            display: inline-block;
+            width: 1.05em;
+            height: 1.05em;
+            vertical-align: -0.16em;
+            margin-right: 0.24em;
+            color: #4C88FF;
+          }
+        \(PierSyntaxHighlighter.syntaxCSS(isDark: isDark))
         </style>
         </head>
         <body>
@@ -426,7 +581,11 @@ enum PierDocumentHTMLBuilder {
                     i += 1
                 }
                 let headHTML = lang.isEmpty ? "" : "<div class=\"code-head\"><span>\(escapeHTML(lang))</span></div>"
-                out.append("<div class=\"code-card\">\(headHTML)<pre><code>\(escapeHTML(codeLines.joined(separator: "\n")))</code></pre></div>")
+                let highlightedCode = PierSyntaxHighlighter.highlightBlockHTML(
+                    code: codeLines.joined(separator: "\n"),
+                    languageHint: lang
+                )
+                out.append("<div class=\"code-card\">\(headHTML)<pre><code>\(highlightedCode)</code></pre></div>")
                 continue
             }
 
@@ -693,7 +852,13 @@ enum PierDocumentHTMLBuilder {
                 let label = ns.substring(with: m.range(at: 1))
                 let rawHref = unescapeHTML(ns.substring(with: m.range(at: 2)))
                 let safeHref = sanitizeHref(rawHref)
-                let tag = "<a href=\"\(escapeAttr(safeHref))\">\(label)</a>"
+                let iconPrefix: String
+                if let parsedURL = URL(string: safeHref), PierFileIcon.isFeishuDocURL(parsedURL) {
+                    iconPrefix = feishuInlineSVG
+                } else {
+                    iconPrefix = ""
+                }
+                let tag = "<a href=\"\(escapeAttr(safeHref))\">\(iconPrefix)\(label)</a>"
                 html = (html as NSString).replacingCharacters(in: m.range, with: tag)
             }
         }

@@ -864,13 +864,28 @@ final class AgyArtifactDetailViewController: UIViewController, WKNavigationDeleg
             }
         }
 
+        if art.encoding == "utf8", !art.content.isEmpty {
+            rawTextView.isHidden = true
+            webView.isHidden = false
+            let lineRange: (start: Int, end: Int)?
+            if case .sessionFile(_, _, let frag) = source {
+                lineRange = AgyArtifactContentResponse.parseLineFragment(frag)
+            } else {
+                lineRange = nil
+            }
+            let html = PierDocumentHTMLBuilder.buildCodeViewerHTML(
+                art: art,
+                lineRange: lineRange,
+                isDark: isDark,
+                codeFontSize: 12.5
+            )
+            webView.loadHTMLString(html, baseURL: URL(string: "about:blank"))
+            return
+        }
+
         webView.isHidden = true
         rawTextView.isHidden = false
-        rawTextView.text = art.content.isEmpty ? "不支持预览的二进制文件（\(art.mimeType)）" : art.content
-        if case .sessionFile(_, _, let frag) = source,
-           let lineRange = AgyArtifactContentResponse.parseLineFragment(frag) {
-            scrollRawText(toLine: lineRange.start)
-        }
+        rawTextView.text = "不支持预览的二进制文件（\(art.mimeType)）"
     }
 
     private func scrollRawText(toLine targetLine: Int) {

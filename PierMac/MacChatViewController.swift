@@ -120,9 +120,15 @@ final class MacChatViewController: NSViewController, NSTableViewDataSource, NSTa
 
     override func viewDidLayout() {
         super.viewDidLayout()
-        let w = Int(tableView.bounds.width)
+        let contentW = floor(tableScrollView.contentSize.width)
+        let w = Int(contentW > 100 ? contentW : tableView.bounds.width)
         if w > 100 && abs(w - lastMeasuredTableWidth) >= 2 {
             lastMeasuredTableWidth = w
+            let targetW = CGFloat(w)
+            tableView.tableColumns.first?.width = targetW
+            if abs(tableView.frame.width - targetW) >= 1 {
+                tableView.setFrameSize(NSSize(width: targetW, height: tableView.frame.height))
+            }
             if !rows.isEmpty {
                 tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rows.count))
             }
@@ -1895,7 +1901,8 @@ final class MacChatViewController: NSViewController, NSTableViewDataSource, NSTa
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         guard row >= 0 && row < rows.count else { return 32 }
-        let w = max(280, tableView.bounds.width)
+        let contentW = floor(tableScrollView.contentSize.width)
+        let w = max(280, contentW > 100 ? contentW : tableView.bounds.width)
         switch rows[row] {
         case .message(let msg):
             if let pres = msg.presentation {

@@ -192,6 +192,42 @@ enum PierFileIcon {
         }
     }
 
+    static let feishuDocAssetName = "file_icon_feishu_doc"
+
+    private static let feishuDocDomainSuffixes: [String] = [
+        "feishu.cn",
+        "feishu.net",
+        "larksuite.com",
+        "larkoffice.com"
+    ]
+
+    /// Returns true when a URL points to a public Feishu / Lark cloud document or app link.
+    static func isFeishuDocURL(_ url: URL) -> Bool {
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "feishu" || scheme == "lark" {
+            return true
+        }
+        guard scheme == "https" || scheme == "http",
+              let host = url.host?.lowercased(),
+              !host.isEmpty else {
+            return false
+        }
+        return feishuDocDomainSuffixes.contains { domain in
+            host == domain || host.hasSuffix(".\(domain)")
+        }
+    }
+
+    /// Resolves the inline icon asset name for a Markdown link (supporting both `file://` links and Feishu / Lark links).
+    static func resolvedIconAssetName(forLink url: URL, linkText: String) -> String? {
+        if isFeishuDocURL(url) {
+            return feishuDocAssetName
+        }
+        if let fileName = resolvedFileName(forLink: url, linkText: linkText) {
+            return assetName(forFileName: fileName)
+        }
+        return nil
+    }
+
     /// Determines whether a Markdown link URL points to a file (rather than web/conversation/directory) and returns the target filename.
     static func resolvedFileName(forLink url: URL, linkText: String) -> String? {
         let scheme = url.scheme?.lowercased()
@@ -225,9 +261,8 @@ enum PierFileIcon {
     }
 
     #if os(macOS)
-    static func image(forFileName fileName: String, size: CGFloat = 16) -> NSImage? {
-        let name = assetName(forFileName: fileName)
-        guard let base = NSImage(named: name) ?? NSImage(named: "file_icon_default") else {
+    static func image(namedAsset assetName: String, size: CGFloat = 16) -> NSImage? {
+        guard let base = NSImage(named: assetName) ?? NSImage(named: "file_icon_default") else {
             return nil
         }
         let copy = (base.copy() as? NSImage) ?? base
@@ -236,15 +271,19 @@ enum PierFileIcon {
         return copy
     }
 
+    static func image(forFileName fileName: String, size: CGFloat = 16) -> NSImage? {
+        image(namedAsset: assetName(forFileName: fileName), size: size)
+    }
+
     /// Builds a baseline-aligned inline `NSTextAttachment` + non-breaking narrow spacer (`\u{2060}\u{202F}`) matching Antigravity App.
     static func inlineAttachmentString(
-        forFileName fileName: String,
+        forAssetName assetName: String,
         font: NSFont,
         link: Any? = nil,
         paragraphStyle: NSParagraphStyle? = nil
     ) -> NSAttributedString? {
         let iconSize = max(13, round(font.pointSize * 1.12))
-        guard let img = image(forFileName: fileName, size: iconSize) else { return nil }
+        guard let img = image(namedAsset: assetName, size: iconSize) else { return nil }
 
         let attachment = NSTextAttachment()
         attachment.image = img
@@ -265,19 +304,36 @@ enum PierFileIcon {
         out.append(NSAttributedString(string: "\u{2060}\u{202F}", attributes: attrs))
         return out
     }
-    #else
-    static func image(forFileName fileName: String) -> UIImage? {
-        let name = assetName(forFileName: fileName)
-        return (UIImage(named: name) ?? UIImage(named: "file_icon_default"))?.withRenderingMode(.alwaysOriginal)
-    }
 
     static func inlineAttachmentString(
         forFileName fileName: String,
+        font: NSFont,
+        link: Any? = nil,
+        paragraphStyle: NSParagraphStyle? = nil
+    ) -> NSAttributedString? {
+        inlineAttachmentString(
+            forAssetName: assetName(forFileName: fileName),
+            font: font,
+            link: link,
+            paragraphStyle: paragraphStyle
+        )
+    }
+    #else
+    static func image(namedAsset assetName: String) -> UIImage? {
+        (UIImage(named: assetName) ?? UIImage(named: "file_icon_default"))?.withRenderingMode(.alwaysOriginal)
+    }
+
+    static func image(forFileName fileName: String) -> UIImage? {
+        image(namedAsset: assetName(forFileName: fileName))
+    }
+
+    static func inlineAttachmentString(
+        forAssetName assetName: String,
         font: UIFont,
         link: Any? = nil,
         paragraphStyle: NSParagraphStyle? = nil
     ) -> NSAttributedString? {
-        guard let img = image(forFileName: fileName) else { return nil }
+        guard let img = image(namedAsset: assetName) else { return nil }
         let iconSize = max(13, round(font.pointSize * 1.10))
         let attachment = NSTextAttachment()
         attachment.image = img
@@ -295,6 +351,20 @@ enum PierFileIcon {
         out.addAttributes(attrs, range: NSRange(location: 0, length: out.length))
         out.append(NSAttributedString(string: "\u{2060}\u{202F}", attributes: attrs))
         return out
+    }
+
+    static func inlineAttachmentString(
+        forFileName fileName: String,
+        font: UIFont,
+        link: Any? = nil,
+        paragraphStyle: NSParagraphStyle? = nil
+    ) -> NSAttributedString? {
+        inlineAttachmentString(
+            forAssetName: assetName(forFileName: fileName),
+            font: font,
+            link: link,
+            paragraphStyle: paragraphStyle
+        )
     }
     #endif
 }

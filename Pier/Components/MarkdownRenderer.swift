@@ -415,9 +415,9 @@ enum MarkdownRenderer {
 
             if isFirstRunOfLink,
                let link = currentLink,
-               let fileName = PierFileIcon.resolvedFileName(forLink: link, linkText: segment),
+               let assetName = PierFileIcon.resolvedIconAssetName(forLink: link, linkText: segment),
                let iconPrefix = PierFileIcon.inlineAttachmentString(
-                   forFileName: fileName,
+                   forAssetName: assetName,
                    font: font,
                    link: link,
                    paragraphStyle: p
@@ -550,6 +550,7 @@ final class PierBlockquoteView: UIView {
 // MARK: - Native Scrollable Code Block View (Zero Line-Wrapping + Language Header + Copy)
 
 final class PierCodeBlockView: UIView {
+    private let codeLanguage: String?
     private let codeText: String
     private let headerBar = UIView()
     private let langLabel = UILabel()
@@ -559,6 +560,7 @@ final class PierCodeBlockView: UIView {
     private let codeLabel = UILabel()
 
     init(language: String?, code: String) {
+        self.codeLanguage = language
         self.codeText = code
         super.init(frame: .zero)
         setupUI(language: language, code: code)
@@ -612,17 +614,7 @@ final class PierCodeBlockView: UIView {
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scrollView)
 
-        let monoFont = UIFont(name: "Menlo-Regular", size: 12) ?? UIFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-        let p = NSMutableParagraphStyle()
-        p.lineSpacing = 3
-        codeLabel.attributedText = NSAttributedString(
-            string: code.isEmpty ? " " : code,
-            attributes: [
-                .font: monoFont,
-                .foregroundColor: PierTheme.textPrimary,
-                .paragraphStyle: p
-            ]
-        )
+        applyHighlightedCode()
         codeLabel.numberOfLines = 0
         codeLabel.lineBreakMode = .byClipping
         codeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -659,6 +651,28 @@ final class PierCodeBlockView: UIView {
 
             scrollView.frameLayoutGuide.heightAnchor.constraint(equalTo: scrollView.contentLayoutGuide.heightAnchor)
         ])
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            applyHighlightedCode()
+        }
+    }
+
+    private func applyHighlightedCode() {
+        let monoFont = UIFont(name: "Menlo-Regular", size: 12) ?? UIFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let p = NSMutableParagraphStyle()
+        p.lineSpacing = 3
+        let isDark = (traitCollection.userInterfaceStyle != .light)
+        codeLabel.attributedText = PierSyntaxHighlighter.highlightAttributedString(
+            code: codeText,
+            languageHint: codeLanguage,
+            font: monoFont,
+            baseColor: PierTheme.textPrimary,
+            paragraphStyle: p,
+            isDark: isDark
+        )
     }
 
     @objc private func didTapCopy() {

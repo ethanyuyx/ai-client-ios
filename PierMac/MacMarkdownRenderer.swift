@@ -608,9 +608,9 @@ enum MacMarkdownRenderer {
 
             if isFirstRunOfLink,
                let link = currentLink,
-               let fileName = PierFileIcon.resolvedFileName(forLink: link, linkText: segment),
+               let assetName = PierFileIcon.resolvedIconAssetName(forLink: link, linkText: segment),
                let iconPrefix = PierFileIcon.inlineAttachmentString(
-                   forFileName: fileName,
+                   forAssetName: assetName,
                    font: font,
                    link: link,
                    paragraphStyle: p
@@ -875,6 +875,7 @@ enum MacMarkdownRenderer {
 // MARK: - Block Views
 
 final class MacCodeBlockView: MacThemedView {
+    private let codeLanguage: String?
     private let codeText: String
     private let headerBar = MacThemedView()
     private let langLabel = NSTextField.makeLabel("", font: .monospacedSystemFont(ofSize: 11, weight: .semibold), color: MacTheme.textSecondary)
@@ -884,6 +885,7 @@ final class MacCodeBlockView: MacThemedView {
     private let codeTextView = MacSelectableCodeTextView()
 
     init(language: String?, code: String) {
+        self.codeLanguage = language
         self.codeText = code
         super.init(frame: .zero)
         backgroundFillColor = MacTheme.codeBlockFill
@@ -910,17 +912,6 @@ final class MacCodeBlockView: MacThemedView {
         scrollView.autohidesScrollers = true
         scrollView.allowVerticalScroll = false
 
-        let p = NSMutableParagraphStyle()
-        p.lineSpacing = 3
-        let attr = NSAttributedString(
-            string: code.isEmpty ? " " : code,
-            attributes: [
-                .font: MacMarkdownRenderer.codeFont,
-                .foregroundColor: MacTheme.textPrimary,
-                .paragraphStyle: p
-            ]
-        )
-
         codeTextView.drawsBackground = false
         codeTextView.isEditable = false
         codeTextView.isSelectable = true
@@ -930,7 +921,7 @@ final class MacCodeBlockView: MacThemedView {
         codeTextView.textContainerInset = NSSize(width: 12, height: 10)
         codeTextView.textContainer?.widthTracksTextView = false
         codeTextView.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        codeTextView.textStorage?.setAttributedString(attr)
+        applyHighlightedCode()
         scrollView.documentView = codeTextView
 
         [headerBar, divider, scrollView].forEach {
@@ -966,6 +957,27 @@ final class MacCodeBlockView: MacThemedView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyHighlightedCode()
+    }
+
+    private func applyHighlightedCode() {
+        let p = NSMutableParagraphStyle()
+        p.lineSpacing = 3
+        let match = effectiveAppearance.bestMatch(from: [.darkAqua, .vibrantDark, .aqua, .vibrantLight])
+        let isDark = (match == .darkAqua || match == .vibrantDark || match == nil)
+        let attr = PierSyntaxHighlighter.highlightAttributedString(
+            code: codeText,
+            languageHint: codeLanguage,
+            font: MacMarkdownRenderer.codeFont,
+            baseColor: MacTheme.textPrimary,
+            paragraphStyle: p,
+            isDark: isDark
+        )
+        codeTextView.textStorage?.setAttributedString(attr)
+    }
 
     @objc private func didTapCopy() {
         NSPasteboard.general.clearContents()
