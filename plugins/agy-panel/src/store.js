@@ -1,13 +1,16 @@
 import { mkdir, open, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
-import { homedir } from "node:os";
-import { basename, dirname, extname, isAbsolute, join, relative, sep } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_EMBEDDED_ASSET_BYTES = 5 * 1024 * 1024;
+const MAX_EMBEDDED_ASSETS = 16;
 const MAX_ARTIFACT_ENTRIES = 300;
 const MAX_ARTIFACT_DEPTH = 4;
 const MAX_TRANSCRIPT_FILE_BYTES = 32 * 1024 * 1024;
@@ -376,17 +379,27 @@ function summarizeToolArgs(name, args) {
 }
 
 function classifyFile(filePath) {
+  const base = basename(filePath);
+  const lowerBase = base.toLowerCase();
   const ext = extname(filePath).toLowerCase();
   if (ext === ".md" || ext === ".markdown") {
     return { kind: "markdown", mimeType: "text/markdown" };
   }
-  if ([".png", ".jpg", ".jpeg", ".webp", ".gif"].includes(ext)) {
+  if (ext === ".svg") {
+    return { kind: "svg", mimeType: "image/svg+xml" };
+  }
+  if ([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".tiff", ".tif", ".heic"].includes(ext)) {
     const mimeMap = {
       ".png": "image/png",
       ".jpg": "image/jpeg",
       ".jpeg": "image/jpeg",
       ".webp": "image/webp",
       ".gif": "image/gif",
+      ".bmp": "image/bmp",
+      ".ico": "image/x-icon",
+      ".tiff": "image/tiff",
+      ".tif": "image/tiff",
+      ".heic": "image/heic",
     };
     return { kind: "image", mimeType: mimeMap[ext] || "application/octet-stream" };
   }
@@ -408,29 +421,52 @@ function classifyFile(filePath) {
       ".cs",
       ".java",
       ".kt",
+      ".rb",
+      ".php",
+      ".lua",
+      ".r",
       ".c",
       ".cpp",
+      ".cc",
+      ".cxx",
       ".h",
       ".hpp",
+      ".m",
+      ".mm",
       ".sh",
       ".zsh",
       ".bash",
+      ".fish",
       ".sql",
+      ".graphql",
+      ".gql",
+      ".proto",
       ".json",
       ".jsonl",
       ".yaml",
       ".yml",
       ".toml",
+      ".ini",
+      ".cfg",
+      ".conf",
       ".xml",
+      ".plist",
       ".html",
+      ".htm",
       ".css",
       ".scss",
+      ".less",
+      ".vue",
+      ".svelte",
+      ".diff",
+      ".patch",
       ".pbtxt",
-    ].includes(ext)
+    ].includes(ext) ||
+    ["makefile", "dockerfile", "podfile", "gemfile", "rakefile", "cmakelists.txt"].includes(lowerBase)
   ) {
     return { kind: "code", mimeType: ext === ".json" ? "application/json" : "text/plain" };
   }
-  if ([".txt", ".log", ".csv", ".tsv", ".env"].includes(ext)) {
+  if ([".txt", ".log", ".csv", ".tsv", ".gitignore", ".gitattributes", ".editorconfig"].includes(ext) || lowerBase === "license" || lowerBase === "readme") {
     return { kind: "text", mimeType: "text/plain" };
   }
   return { kind: "binary", mimeType: "application/octet-stream" };
@@ -1130,13 +1166,15 @@ export async function readAgyArtifact(profileDir, nativeId, relPath) {
     // no sidecar metadata
   }
 
-  if (kind === "image") {
+  if (kind === "image" || kind === "pdf") {
     if (info.size > MAX_IMAGE_BYTES) {
-      throw makeError("artifact_too_large", "图片超过 5 MB 预览限制。", 413);
+      throw makeError("artifact_too_large", "文件超过 10 MB 预览限制。", 413);
     }
     const buf = await readFile(targetReal);
     return {
       relPath: cleaned,
+      resolvedPath: targetReal,
+      dirPath: dirname(targetReal),
       name,
       category,
       kind,
@@ -1150,11 +1188,38 @@ export async function readAgyArtifact(profileDir, nativeId, relPath) {
     };
   }
 
+  if (kind === "svg") {
+    if (info.size > MAX_IMAGE_BYTES) {
+      throw makeError("artifact_too_large", "SVG 文件超过 10 MB 预览限制。", 413);
+    }
+    const text = await readFile(targetReal, "utf8");
+    return {
+      relPath: cleaned,
+      resolvedPath: targetReal,
+      dirPath: dirname(targetReal),
+      name,
+      category,
+      kind,
+      mimeType,
+      encoding: "utf8",
+      content: text,
+      sizeBytes: info.size,
+      updatedAt: info.mtime.toISOString(),
+      summary,
+      truncated: false,
+    };
+  }
+
   if (kind === "markdown" || kind === "code" || kind === "text") {
+    const allowedRoots = await computeAllowedRoots(profileDir, null);
     if (info.size <= MAX_TEXT_BYTES) {
       const text = await readFile(targetReal, "utf8");
+      const embeddedAssets =
+        kind === "markdown" ? await collectMarkdownEmbeddedAssets(text, dirname(targetReal), allowedRoots) : undefined;
       return {
         relPath: cleaned,
+        resolvedPath: targetReal,
+        dirPath: dirname(targetReal),
         name,
         category,
         kind,
@@ -1165,24 +1230,33 @@ export async function readAgyArtifact(profileDir, nativeId, relPath) {
         updatedAt: info.mtime.toISOString(),
         summary,
         truncated: false,
+        embeddedAssets,
       };
     }
     const handle = await open(targetReal, "r");
     try {
       const buf = Buffer.alloc(MAX_TEXT_PREVIEW_BYTES);
       const { bytesRead } = await handle.read(buf, 0, MAX_TEXT_PREVIEW_BYTES, 0);
+      const previewText = buf.subarray(0, bytesRead).toString("utf8");
+      const embeddedAssets =
+        kind === "markdown"
+          ? await collectMarkdownEmbeddedAssets(previewText, dirname(targetReal), allowedRoots)
+          : undefined;
       return {
         relPath: cleaned,
+        resolvedPath: targetReal,
+        dirPath: dirname(targetReal),
         name,
         category,
         kind,
         mimeType,
         encoding: "utf8",
-        content: buf.subarray(0, bytesRead).toString("utf8"),
+        content: previewText,
         sizeBytes: info.size,
         updatedAt: info.mtime.toISOString(),
         summary,
         truncated: true,
+        embeddedAssets,
       };
     } finally {
       await handle.close();
@@ -1191,6 +1265,8 @@ export async function readAgyArtifact(profileDir, nativeId, relPath) {
 
   return {
     relPath: cleaned,
+    resolvedPath: targetReal,
+    dirPath: dirname(targetReal),
     name,
     category,
     kind,
@@ -1200,6 +1276,336 @@ export async function readAgyArtifact(profileDir, nativeId, relPath) {
     sizeBytes: info.size,
     updatedAt: info.mtime.toISOString(),
     summary,
+    truncated: false,
+  };
+}
+
+const BLOCKED_DIR_SEGMENTS = new Set([
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".kube",
+  ".docker",
+  "Keychains",
+  "Cookies",
+]);
+
+const BLOCKED_BASENAMES = new Set([
+  ".env",
+  ".npmrc",
+  ".pypirc",
+  ".netrc",
+  ".git-credentials",
+  "tokens.json",
+  "pier.sqlite",
+  "pier.sqlite-wal",
+  "pier.sqlite-shm",
+]);
+
+const BLOCKED_EXTENSIONS = new Set([".pem", ".p8", ".p12", ".pfx", ".key", ".mobileprovision"]);
+
+function isSensitiveFilePath(realFilePath) {
+  const parts = realFilePath.split(sep).filter(Boolean);
+  for (const part of parts) {
+    if (BLOCKED_DIR_SEGMENTS.has(part)) return true;
+  }
+  const normalized = realFilePath.replace(/\\/g, "/");
+  if (normalized.includes("/.local/state/ai-pier/")) return true;
+
+  const base = basename(realFilePath);
+  const lower = base.toLowerCase();
+  if (BLOCKED_BASENAMES.has(lower)) return true;
+  if (lower.startsWith(".env.")) return true;
+  if (lower.startsWith("id_rsa") || lower.startsWith("id_ed25519") || lower.startsWith("id_ecdsa")) return true;
+  const ext = extname(lower);
+  if (BLOCKED_EXTENSIONS.has(ext)) return true;
+  return false;
+}
+
+function isWithinRoot(targetReal, rootReal) {
+  if (!rootReal) return false;
+  if (targetReal === rootReal) return true;
+  const rel = relative(rootReal, targetReal);
+  return Boolean(rel) && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+async function computeAllowedRoots(profileDir, sessionCwd) {
+  const candidates = [
+    homedir(),
+    profileDir,
+    sessionCwd,
+    tmpdir(),
+    "/tmp",
+    "/private/tmp",
+  ].filter((v) => typeof v === "string" && v.trim().length > 0);
+
+  const roots = [];
+  for (const c of candidates) {
+    try {
+      const r = await realpath(c);
+      if (!roots.includes(r)) roots.push(r);
+    } catch {
+      // ignore non-existent root
+    }
+  }
+  return roots;
+}
+
+function normalizeIncomingFileReference(rawInput, { baseDir, sessionCwd, profileDir, nativeId } = {}) {
+  let raw = String(rawInput || "").trim();
+  if (!raw) {
+    throw makeError("invalid_path", "文件路径不能为空。", 400);
+  }
+
+  // Strip surrounding angle brackets `<file:///...>` if present
+  if (raw.startsWith("<") && raw.endsWith(">")) {
+    raw = raw.slice(1, -1).trim();
+  }
+
+  if (/^file:\/\//i.test(raw)) {
+    // Strip `#L10-L20` fragment and `?query` before converting file URL to filesystem path
+    const hashIdx = raw.indexOf("#");
+    if (hashIdx >= 0) raw = raw.slice(0, hashIdx);
+    const qIdx = raw.indexOf("?");
+    if (qIdx >= 0) raw = raw.slice(0, qIdx);
+    try {
+      return fileURLToPath(raw);
+    } catch {
+      const stripped = raw.replace(/^file:\/\/(localhost)?/i, "");
+      try {
+        return decodeURIComponent(stripped);
+      } catch {
+        return stripped;
+      }
+    }
+  }
+
+  // Strip `#L10-L20` or `?query` on plain POSIX or relative paths
+  const hashIdx = raw.indexOf("#");
+  if (hashIdx >= 0) raw = raw.slice(0, hashIdx);
+  const qIdx = raw.indexOf("?");
+  if (qIdx >= 0) raw = raw.slice(0, qIdx);
+  try {
+    raw = decodeURIComponent(raw);
+  } catch {
+    // keep raw if already decoded or contains literal %
+  }
+
+  // Strip trailing `:line` or `:line:col` if file with suffix doesn't include colon
+  raw = raw.replace(/:(\d+)(?::\d+)?$/, "");
+
+  if (raw.startsWith("~/")) {
+    return join(homedir(), raw.slice(2));
+  }
+  if (isAbsolute(raw)) {
+    return raw;
+  }
+
+  const anchor =
+    (typeof baseDir === "string" && baseDir.trim()) ||
+    (typeof sessionCwd === "string" && sessionCwd.trim()) ||
+    (nativeId && isValidUuid(nativeId) ? join(profileDir, "brain", nativeId) : join(profileDir, "scratch"));
+  return resolve(anchor, raw);
+}
+
+async function collectMarkdownEmbeddedAssets(markdownText, markdownDir, allowedRoots) {
+  if (!markdownText || typeof markdownText !== "string") return undefined;
+  const refs = new Set();
+
+  // 1. Standard Markdown images: ![alt](target "optional title") or ![alt](<target>)
+  const mdImgRe = /!\[[^\]]*\]\(\s*(?:<([^>\n]+)>|([^)\s\n]+))(?:\s+["'][^"']*["'])?\s*\)/g;
+  let m;
+  while ((m = mdImgRe.exec(markdownText)) !== null) {
+    const ref = (m[1] || m[2] || "").trim();
+    if (ref) refs.add(ref);
+    if (refs.size >= MAX_EMBEDDED_ASSETS) break;
+  }
+
+  // 2. Inline HTML <img src="...">
+  if (refs.size < MAX_EMBEDDED_ASSETS) {
+    const htmlImgRe = /<img\b[^>]*?\bsrc=["']([^"']+)["'][^>]*>/gi;
+    while ((m = htmlImgRe.exec(markdownText)) !== null) {
+      const ref = (m[1] || "").trim();
+      if (ref) refs.add(ref);
+      if (refs.size >= MAX_EMBEDDED_ASSETS) break;
+    }
+  }
+
+  if (refs.size === 0) return undefined;
+
+  const embedded = {};
+  for (const rawRef of refs) {
+    if (/^(https?:|data:|blob:)/i.test(rawRef)) continue;
+    try {
+      const candidate = normalizeIncomingFileReference(rawRef, { baseDir: markdownDir });
+      const real = await realpath(candidate);
+      if (!allowedRoots.some((r) => isWithinRoot(real, r))) continue;
+      if (isSensitiveFilePath(real)) continue;
+      const info = await stat(real);
+      if (!info.isFile() || info.size > MAX_EMBEDDED_ASSET_BYTES) continue;
+      const { kind, mimeType } = classifyFile(real);
+      if (kind !== "svg" && kind !== "image") continue;
+      const buf = await readFile(real);
+      embedded[rawRef] = `data:${mimeType};base64,${buf.toString("base64")}`;
+    } catch {
+      // skip missing or unreadable embedded image without failing the Markdown document
+    }
+  }
+
+  return Object.keys(embedded).length > 0 ? embedded : undefined;
+}
+
+export async function readSessionFile(profileDir, params = {}) {
+  const candidate = normalizeIncomingFileReference(params.path, {
+    baseDir: params.baseDir,
+    sessionCwd: params.cwd,
+    profileDir,
+    nativeId: params.nativeId,
+  });
+
+  let targetReal;
+  try {
+    targetReal = await realpath(candidate);
+  } catch {
+    throw makeError("file_not_found", `未找到文件：${basename(candidate) || candidate}`, 404);
+  }
+
+  const allowedRoots = await computeAllowedRoots(profileDir, params.cwd);
+  if (!allowedRoots.some((r) => isWithinRoot(targetReal, r))) {
+    throw makeError("path_outside_root", "文件路径超出允许访问的工作区范围。", 403);
+  }
+  if (isSensitiveFilePath(targetReal)) {
+    throw makeError("sensitive_file_blocked", "安全策略禁止远程预览凭据或密钥文件。", 403);
+  }
+
+  const info = await stat(targetReal);
+  if (!info.isFile()) {
+    throw makeError("not_a_file", "目标路径是目录而非文件。", 400);
+  }
+
+  const name = basename(targetReal);
+  let { kind, mimeType } = classifyFile(name);
+  const dirPath = dirname(targetReal);
+
+  if (kind === "image" || kind === "pdf") {
+    if (info.size > MAX_IMAGE_BYTES) {
+      throw makeError("file_too_large", "文件超过 10 MB 预览限制。", 413);
+    }
+    const buf = await readFile(targetReal);
+    return {
+      relPath: targetReal,
+      resolvedPath: targetReal,
+      dirPath,
+      name,
+      category: "workspace",
+      kind,
+      mimeType,
+      encoding: "base64",
+      content: buf.toString("base64"),
+      sizeBytes: info.size,
+      updatedAt: info.mtime.toISOString(),
+      truncated: false,
+    };
+  }
+
+  if (kind === "svg") {
+    if (info.size > MAX_IMAGE_BYTES) {
+      throw makeError("file_too_large", "SVG 文件超过 10 MB 预览限制。", 413);
+    }
+    const text = await readFile(targetReal, "utf8");
+    return {
+      relPath: targetReal,
+      resolvedPath: targetReal,
+      dirPath,
+      name,
+      category: "workspace",
+      kind: "svg",
+      mimeType: "image/svg+xml",
+      encoding: "utf8",
+      content: text,
+      sizeBytes: info.size,
+      updatedAt: info.mtime.toISOString(),
+      truncated: false,
+    };
+  }
+
+  // If extension wasn't recognized, sniff first 4 KB for UTF-8 text (no NUL byte)
+  if (kind === "binary" && info.size > 0 && info.size <= MAX_TEXT_BYTES) {
+    const handle = await open(targetReal, "r");
+    try {
+      const sampleLen = Math.min(4096, info.size);
+      const sample = Buffer.alloc(sampleLen);
+      const { bytesRead } = await handle.read(sample, 0, sampleLen, 0);
+      if (!sample.subarray(0, bytesRead).includes(0)) {
+        kind = "text";
+        mimeType = "text/plain";
+      }
+    } finally {
+      await handle.close();
+    }
+  }
+
+  if (kind === "markdown" || kind === "code" || kind === "text") {
+    if (info.size <= MAX_TEXT_BYTES) {
+      const text = await readFile(targetReal, "utf8");
+      const embeddedAssets =
+        kind === "markdown" ? await collectMarkdownEmbeddedAssets(text, dirPath, allowedRoots) : undefined;
+      return {
+        relPath: targetReal,
+        resolvedPath: targetReal,
+        dirPath,
+        name,
+        category: "workspace",
+        kind,
+        mimeType,
+        encoding: "utf8",
+        content: text,
+        sizeBytes: info.size,
+        updatedAt: info.mtime.toISOString(),
+        truncated: false,
+        embeddedAssets,
+      };
+    }
+
+    const handle = await open(targetReal, "r");
+    try {
+      const buf = Buffer.alloc(MAX_TEXT_PREVIEW_BYTES);
+      const { bytesRead } = await handle.read(buf, 0, MAX_TEXT_PREVIEW_BYTES, 0);
+      const previewText = buf.subarray(0, bytesRead).toString("utf8");
+      const embeddedAssets =
+        kind === "markdown" ? await collectMarkdownEmbeddedAssets(previewText, dirPath, allowedRoots) : undefined;
+      return {
+        relPath: targetReal,
+        resolvedPath: targetReal,
+        dirPath,
+        name,
+        category: "workspace",
+        kind,
+        mimeType,
+        encoding: "utf8",
+        content: previewText,
+        sizeBytes: info.size,
+        updatedAt: info.mtime.toISOString(),
+        truncated: true,
+        embeddedAssets,
+      };
+    } finally {
+      await handle.close();
+    }
+  }
+
+  return {
+    relPath: targetReal,
+    resolvedPath: targetReal,
+    dirPath,
+    name,
+    category: "workspace",
+    kind,
+    mimeType,
+    encoding: "none",
+    content: "",
+    sizeBytes: info.size,
+    updatedAt: info.mtime.toISOString(),
     truncated: false,
   };
 }

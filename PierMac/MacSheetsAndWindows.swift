@@ -57,8 +57,8 @@ final class MacMainSplitViewController: NSSplitViewController {
         chatItem.holdingPriority = .defaultLow
 
         agyItem = NSSplitViewItem(viewController: agyVC)
-        agyItem.minimumThickness = 250
-        agyItem.maximumThickness = 540
+        agyItem.minimumThickness = 260
+        agyItem.maximumThickness = 900
         agyItem.canCollapse = true
         agyItem.holdingPriority = .init(255)
         agyItem.isCollapsed = true
@@ -83,10 +83,12 @@ final class MacMainSplitViewController: NSSplitViewController {
         chatVC.onToggleAgyPanel = { [weak self] in
             self?.toggleAgyPanel()
         }
-        chatVC.onAgySessionChanged = { [weak self] agySession in
+        chatVC.onAgySessionChanged = { [weak self] activeSession in
             guard let self else { return }
-            self.agyVC.bindSession(agySession)
-            if agySession == nil {
+            self.agyVC.bindSession(activeSession)
+            let lower = (activeSession?.agent ?? "").lowercased()
+            let isAgy = lower.contains("agy") || lower.contains("antigravity")
+            if !isAgy {
                 self.agyItem.isCollapsed = true
             }
         }
@@ -103,6 +105,9 @@ final class MacMainSplitViewController: NSSplitViewController {
         agyVC.onRequestNewSideChatSheet = { [weak self] in
             self?.presentStartSideChatSheet(quotedText: nil)
         }
+        agyVC.onRequestCollapsePanel = { [weak self] in
+            self?.agyItem.animator().isCollapsed = true
+        }
 
         NotificationCenter.default.addObserver(
             self,
@@ -110,10 +115,45 @@ final class MacMainSplitViewController: NSSplitViewController {
             name: .pierOpenConversationLinkRequested,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleOpenFileLink(_:)),
+            name: .pierOpenFileLinkRequested,
+            object: nil
+        )
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+
+    private func expandRightPanelIfNeeded(preferredMinWidth: CGFloat = 450) {
+        let wasCollapsed = agyItem.isCollapsed
+        if wasCollapsed {
+            agyItem.animator().isCollapsed = false
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.agyItem.isCollapsed else { return }
+            let totalW = self.splitView.bounds.width
+            let curAgyW = self.agyVC.view.frame.width
+            if totalW >= 1050 && (wasCollapsed || curAgyW < preferredMinWidth) {
+                let targetAgyW = min(preferredMinWidth, floor(totalW * 0.42))
+                let dividerIndex = self.splitView.subviews.count - 2
+                if dividerIndex >= 0 {
+                    self.splitView.setPosition(totalW - targetAgyW, ofDividerAt: dividerIndex)
+                }
+            }
+        }
+    }
+
+    @objc private func handleOpenFileLink(_ note: Notification) {
+        let rawURL = (note.userInfo?["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawPath = (note.userInfo?["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let fragment = (note.userInfo?["fragment"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = !rawURL.isEmpty ? rawURL : rawPath
+        guard !target.isEmpty else { return }
+        expandRightPanelIfNeeded(preferredMinWidth: 460)
+        agyVC.openLinkedFile(rawPath: target, baseDir: nil, fragment: fragment)
     }
 
     @objc private func handleOpenConversationLink(_ note: Notification) {

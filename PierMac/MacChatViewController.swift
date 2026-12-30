@@ -448,7 +448,7 @@ final class MacChatViewController: NSViewController, NSTableViewDataSource, NSTa
             let lower = (session.agent ?? "").lowercased()
             let isAgy = lower.contains("agy") || lower.contains("antigravity")
             agyToggleBtn.isHidden = !isAgy
-            onAgySessionChanged?(isAgy ? session : nil)
+            onAgySessionChanged?(session)
         }
 
         refreshModelChip()

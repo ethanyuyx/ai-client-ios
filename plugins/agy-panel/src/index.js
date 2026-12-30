@@ -4,6 +4,7 @@ import {
   getAgyOverview,
   readAgyArtifact,
   readAgyTranscript,
+  readSessionFile,
   resolveAgyProfileDir,
   sendAgySideQuestionMessage,
 } from "./store.js";
@@ -47,6 +48,15 @@ function registerNode(host, options = {}) {
 
   host.registerMethod("artifact", async (params) => {
     return readAgyArtifact(profileDir, params?.nativeId, params?.relPath);
+  });
+
+  host.registerMethod("readFile", async (params) => {
+    return readSessionFile(profileDir, {
+      nativeId: params?.nativeId,
+      cwd: params?.cwd,
+      path: params?.path,
+      baseDir: params?.baseDir,
+    });
   });
 
   host.registerMethod("sendSideQuestion", async (params) => {
@@ -122,11 +132,13 @@ function registerServer(host, options = {}) {
 
     const agent = String(session.agent || "");
     const nativeId = String(session.nativeId || "").trim();
+    const cwd = typeof session.cwd === "string" ? session.cwd.trim() : "";
 
     return {
       sessionId,
       agent,
       nativeId,
+      cwd,
       supported: AGY_AGENTS.has(agent) && Boolean(nativeId),
       deviceId: device.id,
       deviceName: device.name,
@@ -261,6 +273,38 @@ function registerServer(host, options = {}) {
         const data = await invokeNode(target, "artifact", {
           nativeId: target.nativeId,
           relPath: req.query.relPath,
+        });
+        return {
+          sessionId: target.sessionId,
+          ...data,
+        };
+      }
+    );
+
+    api.get(
+      "/plugins/agy-panel/file",
+      {
+        schema: {
+          querystring: {
+            type: "object",
+            additionalProperties: false,
+            required: ["sessionId", "path"],
+            properties: {
+              sessionId: { type: "string", minLength: 1, maxLength: 256 },
+              path: { type: "string", minLength: 1, maxLength: 2048 },
+              baseDir: { type: "string", minLength: 1, maxLength: 2048 },
+            },
+          },
+        },
+      },
+      async (req, reply) => {
+        setSecurityHeaders(reply);
+        const target = await resolveSessionTarget(req, req.query.sessionId);
+        const data = await invokeNode(target, "readFile", {
+          nativeId: target.nativeId,
+          cwd: target.cwd,
+          path: req.query.path,
+          baseDir: req.query.baseDir,
         });
         return {
           sessionId: target.sessionId,

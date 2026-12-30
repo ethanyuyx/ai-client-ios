@@ -1533,6 +1533,8 @@ enum PierUserQuoteParser {
 struct AgyArtifactContentResponse: Codable, Equatable {
     let sessionId: String
     let relPath: String
+    let resolvedPath: String?
+    let dirPath: String?
     let name: String
     let category: String
     let kind: String
@@ -1543,6 +1545,26 @@ struct AgyArtifactContentResponse: Codable, Equatable {
     let updatedAt: String?
     let summary: String?
     let truncated: Bool
+    let embeddedAssets: [String: String]?
+
+    /// Parses `#L10`, `#L10-L20`, or `#L10-20` URL fragments into 1-based `(startLine, endLine)`.
+    static func parseLineFragment(_ fragment: String?) -> (start: Int, end: Int)? {
+        guard let raw = fragment?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let upper = raw.uppercased()
+        guard upper.hasPrefix("L") else { return nil }
+        let body = String(upper.dropFirst())
+        let parts = body.split(separator: "-").map { str -> String in
+            let s = String(str)
+            return s.hasPrefix("L") ? String(s.dropFirst()) : s
+        }
+        guard let first = parts.first, let start = Int(first), start >= 1 else { return nil }
+        if parts.count >= 2, let end = Int(parts[1]), end >= start {
+            return (start, end)
+        }
+        return (start, start)
+    }
 }
 
 // MARK: - Shared Agy Transcript Work-Group Folding (macOS & iOS)

@@ -90,14 +90,29 @@ final class MacMarkdownProseView: NSTextView, NSTextViewDelegate {
         needsDisplay = true
     }
 
-    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-        let url: URL? = {
-            if let u = link as? URL { return u }
-            if let s = link as? String { return URL(string: s) }
-            return nil
-        }()
-        guard let url else { return false }
-        if url.scheme?.lowercased() == "conversation" {
+    private var didHandleLinkInMouseDown = false
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    private static func parseURL(from link: Any) -> URL? {
+        if let u = link as? URL { return u }
+        if let s = link as? String {
+            if let u = URL(string: s) { return u }
+            if let enc = s.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed),
+               let u = URL(string: enc) {
+                return u
+            }
+        }
+        return nil
+    }
+
+    @discardableResult
+    private func handleActivatedLink(_ link: Any) -> Bool {
+        guard let url = Self.parseURL(from: link) else { return false }
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "conversation" {
             let rawTarget = (url.host ?? "") + url.path
             let convId = rawTarget.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
             if !convId.isEmpty {
@@ -109,15 +124,59 @@ final class MacMarkdownProseView: NSTextView, NSTextViewDelegate {
                 return true
             }
         }
-        if url.isFileURL {
-            let path = url.path
-            if FileManager.default.fileExists(atPath: path) {
-                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-                return true
-            }
+        if url.isFileURL || scheme == "file" {
+            NotificationCenter.default.post(
+                name: .pierOpenFileLinkRequested,
+                object: nil,
+                userInfo: [
+                    "url": url.absoluteString,
+                    "path": url.path,
+                    "fragment": url.fragment ?? ""
+                ]
+            )
+            return true
         }
         NSWorkspace.shared.open(url)
         return true
+    }
+
+    private func linkAttribute(atPoint pt: NSPoint) -> Any? {
+        guard let lm = layoutManager, let tc = textContainer, let ts = textStorage, ts.length > 0 else {
+            return nil
+        }
+        let origin = textContainerOrigin
+        let containerPt = NSPoint(x: pt.x - origin.x, y: pt.y - origin.y)
+        let used = lm.usedRect(for: tc)
+        guard used.insetBy(dx: -4, dy: -4).contains(containerPt) else { return nil }
+
+        var frac: CGFloat = 0
+        let glyphIdx = lm.glyphIndex(for: containerPt, in: tc, fractionOfDistanceThroughGlyph: &frac)
+        guard glyphIdx < lm.numberOfGlyphs else { return nil }
+        let glyphRect = lm.boundingRect(forGlyphRange: NSRange(location: glyphIdx, length: 1), in: tc)
+        guard glyphRect.insetBy(dx: -4, dy: -3).contains(containerPt) else { return nil }
+
+        let charIdx = lm.characterIndexForGlyph(at: glyphIdx)
+        guard charIdx < ts.length else { return nil }
+        return ts.attribute(.link, at: charIdx, effectiveRange: nil)
+    }
+
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        didHandleLinkInMouseDown = true
+        return handleActivatedLink(link)
+    }
+
+    func textView(
+        _ textView: NSTextView,
+        clickedOn cell: any NSTextAttachmentCellProtocol,
+        in cellFrame: NSRect,
+        at charIndex: Int
+    ) {
+        guard let ts = textStorage, charIndex < ts.length,
+              let link = ts.attribute(.link, at: charIndex, effectiveRange: nil) else {
+            return
+        }
+        didHandleLinkInMouseDown = true
+        _ = handleActivatedLink(link)
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -125,8 +184,15 @@ final class MacMarkdownProseView: NSTextView, NSTextViewDelegate {
     }
 
     override func mouseDown(with event: NSEvent) {
+        let downPt = convert(event.locationInWindow, from: nil)
+        didHandleLinkInMouseDown = false
         MacSelectionActionBar.shared.dismiss()
         super.mouseDown(with: event)
+        if !didHandleLinkInMouseDown && selectedRange().length == 0,
+           let linkVal = linkAttribute(atPoint: downPt) {
+            _ = handleActivatedLink(linkVal)
+            return
+        }
         // `super.mouseDown` runs an internal drag-tracking loop until mouse-up, so selection is finalized right here!
         MacSelectionActionBar.shared.showIfSelected(in: self)
     }

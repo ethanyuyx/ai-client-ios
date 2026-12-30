@@ -10,6 +10,7 @@ extension Notification.Name {
     static let pierQuoteSelectionRequested = Notification.Name("app.pier.quoteSelectionRequested")
     static let pierStartSideChatRequested = Notification.Name("app.pier.startSideChatRequested")
     static let pierOpenConversationLinkRequested = Notification.Name("app.pier.openConversationLinkRequested")
+    static let pierOpenFileLinkRequested = Notification.Name("app.pier.openFileLinkRequested")
     static let pierPinnedSessionsDidChange = Notification.Name("app.pier.pinnedSessionsDidChange")
 }
 

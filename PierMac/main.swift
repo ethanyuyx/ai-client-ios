@@ -52,6 +52,21 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         guard let url = urls.first else { return }
+        if url.host?.lowercased() == "preview",
+           let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            if let sid = comps.queryItems?.first(where: { $0.name == "session" })?.value, !sid.isEmpty {
+                splitVC?.sidebarVC.selectSessionById(sid)
+            }
+            if let pathVal = comps.queryItems?.first(where: { $0.name == "path" })?.value, !pathVal.isEmpty {
+                let frag = comps.queryItems?.first(where: { $0.name == "fragment" })?.value ?? url.fragment ?? ""
+                NotificationCenter.default.post(
+                    name: .pierOpenFileLinkRequested,
+                    object: nil,
+                    userInfo: ["url": pathVal, "path": pathVal, "fragment": frag]
+                )
+            }
+            return
+        }
         let full = url.absoluteString
         guard let range = full.range(of: "invite=") else { return }
         let tail = String(full[range.upperBound...])

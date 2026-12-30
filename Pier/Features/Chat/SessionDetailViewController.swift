@@ -125,6 +125,18 @@ final class SessionDetailViewController: UIViewController {
         setupNavBar()
         setupUI()
         setupKeyboardObservers()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleOpenFileLinkNotification(_:)),
+            name: .pierOpenFileLinkRequested,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleOpenConversationLinkNotification(_:)),
+            name: .pierOpenConversationLinkRequested,
+            object: nil
+        )
         if pendingCreation != nil {
             refreshModelChip()
             composerBar.setBusy(true)
@@ -134,6 +146,61 @@ final class SessionDetailViewController: UIViewController {
             setupSSE()
             loadInitialData()
         }
+    }
+
+    @objc private func handleOpenFileLinkNotification(_ note: Notification) {
+        guard viewIfLoaded?.window != nil, !session.id.hasPrefix("pending-") else { return }
+        let rawURL = (note.userInfo?["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawPath = (note.userInfo?["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let fragment = (note.userInfo?["fragment"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = !rawURL.isEmpty ? rawURL : rawPath
+        guard !target.isEmpty else { return }
+
+        let vc = AgyArtifactDetailViewController(
+            sessionId: session.id,
+            filePath: target,
+            baseDir: nil,
+            fragment: fragment,
+            showsCloseButton: true
+        )
+        let nav = UINavigationController(rootViewController: vc)
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.selectedDetentIdentifier = .large
+            sheet.prefersGrabberVisible = true
+        }
+        topMostPresenter.present(nav, animated: true)
+    }
+
+    @objc private func handleOpenConversationLinkNotification(_ note: Notification) {
+        guard viewIfLoaded?.window != nil, !session.id.hasPrefix("pending-") else { return }
+        guard let convId = (note.userInfo?["conversationId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !convId.isEmpty else { return }
+        if let match = knownSessions.first(where: { $0.id == convId || $0.nativeId?.caseInsensitiveCompare(convId) == .orderedSame }) {
+            let detailVC = SessionDetailViewController(session: match, knownSessions: knownSessions)
+            navigationController?.pushViewController(detailVC, animated: true)
+            return
+        }
+        let panel = AgyPanelSheetViewController(
+            sessionId: session.id,
+            sessionTitle: session.displayTitle,
+            initialConversationTargetId: convId
+        )
+        let nav = UINavigationController(rootViewController: panel)
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.selectedDetentIdentifier = .large
+            sheet.prefersGrabberVisible = true
+        }
+        topMostPresenter.present(nav, animated: true)
+    }
+
+    private var topMostPresenter: UIViewController {
+        var top: UIViewController = self
+        while let next = top.presentedViewController, !next.isBeingDismissed {
+            top = next
+        }
+        return top
     }
 
     deinit {

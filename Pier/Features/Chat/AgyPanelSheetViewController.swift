@@ -1,9 +1,11 @@
 import UIKit
+import WebKit
 
 /// iOS native sheet backed by the shared `agy-panel` Pier Plugin API (Side Questions, Sub-agents, Artifacts).
 final class AgyPanelSheetViewController: UIViewController {
     private let sessionId: String
     private let sessionTitle: String
+    private var pendingTargetConversationId: String?
 
     private var overview: AgyPanelOverview?
     private var selectedSegment: Int = 0
@@ -14,9 +16,10 @@ final class AgyPanelSheetViewController: UIViewController {
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let emptyLabel = UILabel()
 
-    init(sessionId: String, sessionTitle: String) {
+    init(sessionId: String, sessionTitle: String, initialConversationTargetId: String? = nil) {
         self.sessionId = sessionId
         self.sessionTitle = sessionTitle
+        self.pendingTargetConversationId = initialConversationTargetId
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -108,6 +111,20 @@ final class AgyPanelSheetViewController: UIViewController {
                         else if ov.counts.artifacts > 0 { self.segmented.selectedSegmentIndex = 2; self.selectedSegment = 2 }
                     }
                     self.updateUI()
+                    if let targetId = self.pendingTargetConversationId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !targetId.isEmpty {
+                        self.pendingTargetConversationId = nil
+                        if let sa = ov.subagents.first(where: { $0.id.caseInsensitiveCompare(targetId) == .orderedSame }) {
+                            let vc = AgyTranscriptDetailViewController(sessionId: self.sessionId, targetId: sa.id, targetKind: "subagent", title: sa.title)
+                            self.navigationController?.pushViewController(vc, animated: true)
+                        } else if let sq = ov.sideQuestions.first(where: { $0.id.caseInsensitiveCompare(targetId) == .orderedSame }) {
+                            let vc = AgyTranscriptDetailViewController(sessionId: self.sessionId, targetId: sq.id, targetKind: "side_question", title: sq.title)
+                            self.navigationController?.pushViewController(vc, animated: true)
+                        } else {
+                            let vc = AgyTranscriptDetailViewController(sessionId: self.sessionId, targetId: targetId, targetKind: "subagent", title: "Sub-agent (\(targetId.prefix(8)))")
+                            self.navigationController?.pushViewController(vc, animated: true)
+                        }
+                    }
                 }
             } catch {
                 await MainActor.run {
@@ -648,38 +665,71 @@ private final class AgyWorkTimelineSheetViewController: UITableViewController {
     }
 }
 
-// MARK: - Rich Markdown / Code / Image Artifact Viewer
+// MARK: - Rich Markdown / Vector SVG / Code / Image Remote File & Artifact Viewer
 
-private final class AgyArtifactDetailViewController: UIViewController {
+final class AgyArtifactDetailViewController: UIViewController, WKNavigationDelegate {
+    private enum Source {
+        case brainArtifact(relPath: String)
+        case sessionFile(path: String, baseDir: String?, fragment: String?)
+    }
+
     private let sessionId: String
-    private let relPath: String
+    private let source: Source
+    private let showsRootCloseButton: Bool
     private var loaded: AgyArtifactContentResponse?
     private var showRaw = false
 
-    private let scrollView = UIScrollView()
-    private let contentStack = UIStackView()
+    private lazy var webView: WKWebView = {
+        let cfg = WKWebViewConfiguration()
+        let wv = WKWebView(frame: .zero, configuration: cfg)
+        wv.isOpaque = false
+        wv.backgroundColor = .clear
+        wv.scrollView.backgroundColor = .clear
+        wv.navigationDelegate = self
+        return wv
+    }()
     private let rawTextView = UITextView()
-    private let imageView = UIImageView()
     private let spinner = UIActivityIndicatorView(style: .medium)
 
     init(sessionId: String, relPath: String, title: String) {
         self.sessionId = sessionId
-        self.relPath = relPath
+        self.source = .brainArtifact(relPath: relPath)
+        self.showsRootCloseButton = false
         super.init(nibName: nil, bundle: nil)
         self.navigationItem.title = title
     }
 
+    init(sessionId: String, filePath: String, baseDir: String? = nil, fragment: String? = nil, showsCloseButton: Bool = false) {
+        self.sessionId = sessionId
+        self.source = .sessionFile(path: filePath, baseDir: baseDir, fragment: fragment)
+        self.showsRootCloseButton = showsCloseButton
+        super.init(nibName: nil, bundle: nil)
+        self.navigationItem.title = Self.displayName(for: filePath)
+    }
+
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private static func displayName(for raw: String) -> String {
+        var cleaned = raw
+        if let h = cleaned.firstIndex(of: "#") { cleaned = String(cleaned[..<h]) }
+        if let q = cleaned.firstIndex(of: "?") { cleaned = String(cleaned[..<q]) }
+        if let u = URL(string: cleaned), u.isFileURL, !u.lastPathComponent.isEmpty {
+            return u.lastPathComponent
+        }
+        let decoded = cleaned.removingPercentEncoding ?? cleaned
+        let last = (decoded as NSString).lastPathComponent
+        return last.isEmpty ? decoded : last
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = PierTheme.canvasBase
+        if showsRootCloseButton {
+            navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(didCloseModal))
+        }
 
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        contentStack.axis = .vertical
-        contentStack.spacing = 10
-        contentStack.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.addSubview(contentStack)
+        webView.isHidden = true
+        webView.translatesAutoresizingMaskIntoConstraints = false
 
         rawTextView.isEditable = false
         rawTextView.backgroundColor = .clear
@@ -689,38 +739,23 @@ private final class AgyArtifactDetailViewController: UIViewController {
         rawTextView.isHidden = true
         rawTextView.translatesAutoresizingMaskIntoConstraints = false
 
-        imageView.contentMode = .scaleAspectFit
-        imageView.isHidden = true
-        imageView.translatesAutoresizingMaskIntoConstraints = false
-
         spinner.hidesWhenStopped = true
         spinner.translatesAutoresizingMaskIntoConstraints = false
 
-        view.addSubview(scrollView)
+        view.addSubview(webView)
         view.addSubview(rawTextView)
-        view.addSubview(imageView)
         view.addSubview(spinner)
 
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-
-            contentStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 14),
-            contentStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -24),
-            contentStack.leadingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.leadingAnchor, constant: 16),
-            contentStack.trailingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.trailingAnchor, constant: -16),
+            webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
             rawTextView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             rawTextView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             rawTextView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             rawTextView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-
-            imageView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
-            imageView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-            imageView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
-            imageView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
 
             spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor)
@@ -729,28 +764,39 @@ private final class AgyArtifactDetailViewController: UIViewController {
         loadArtifact()
     }
 
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection), loaded != nil {
+            renderArtifact()
+        }
+    }
+
+    @objc private func didCloseModal() {
+        dismiss(animated: true)
+    }
+
     private func loadArtifact() {
         spinner.startAnimating()
         Task {
             do {
-                let art = try await PierAPIClient.shared.agyPanelArtifact(sessionId: sessionId, relPath: relPath)
+                let art: AgyArtifactContentResponse
+                switch source {
+                case .brainArtifact(let relPath):
+                    art = try await PierAPIClient.shared.agyPanelArtifact(sessionId: sessionId, relPath: relPath)
+                case .sessionFile(let path, let baseDir, _):
+                    art = try await PierAPIClient.shared.agyPanelReadFile(sessionId: sessionId, path: path, baseDir: baseDir)
+                }
                 await MainActor.run {
                     self.spinner.stopAnimating()
                     self.loaded = art
-                    if art.kind == "markdown" {
-                        self.navigationItem.rightBarButtonItem = UIBarButtonItem(
-                            title: "源码",
-                            style: .plain,
-                            target: self,
-                            action: #selector(self.toggleRaw)
-                        )
-                    }
+                    self.navigationItem.title = art.name
+                    self.rebuildRightBarButtons()
                     self.renderArtifact()
                 }
             } catch {
                 await MainActor.run {
                     self.spinner.stopAnimating()
-                    self.scrollView.isHidden = true
+                    self.webView.isHidden = true
                     self.rawTextView.isHidden = false
                     self.rawTextView.text = "加载失败：\(error.localizedDescription)"
                 }
@@ -758,51 +804,126 @@ private final class AgyArtifactDetailViewController: UIViewController {
         }
     }
 
+    private func rebuildRightBarButtons() {
+        guard let art = loaded else { return }
+        var items: [UIBarButtonItem] = [
+            UIBarButtonItem(image: UIImage(systemName: "doc.on.doc"), style: .plain, target: self, action: #selector(didTapCopy))
+        ]
+        if art.kind == "markdown" || art.kind == "svg" {
+            items.append(
+                UIBarButtonItem(title: showRaw ? "渲染" : "源码", style: .plain, target: self, action: #selector(toggleRaw))
+            )
+        }
+        navigationItem.rightBarButtonItems = items
+    }
+
+    @objc private func didTapCopy() {
+        guard let art = loaded, !art.content.isEmpty else { return }
+        if art.kind == "image", art.encoding == "base64",
+           let data = Data(base64Encoded: art.content),
+           let img = UIImage(data: data) {
+            UIPasteboard.general.image = img
+        } else {
+            UIPasteboard.general.string = art.content
+        }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+
     @objc private func toggleRaw() {
         showRaw.toggle()
-        navigationItem.rightBarButtonItem?.title = showRaw ? "渲染" : "源码"
+        rebuildRightBarButtons()
         renderArtifact()
     }
 
     private func renderArtifact() {
         guard let art = loaded else { return }
-        if art.encoding == "base64", art.kind == "image",
-           let data = Data(base64Encoded: art.content),
-           let img = UIImage(data: data) {
-            scrollView.isHidden = true
-            rawTextView.isHidden = true
-            imageView.isHidden = false
-            imageView.image = img
-            return
+        let isDark = (traitCollection.userInterfaceStyle != .light)
+
+        if !showRaw {
+            if art.kind == "svg" || (art.kind == "image" && art.encoding == "base64") {
+                rawTextView.isHidden = true
+                webView.isHidden = false
+                let html = PierDocumentHTMLBuilder.buildMediaViewerHTML(art: art, isDark: isDark)
+                webView.loadHTMLString(html, baseURL: URL(string: "about:blank"))
+                return
+            }
+
+            if art.kind == "pdf", art.encoding == "base64", let data = Data(base64Encoded: art.content) {
+                rawTextView.isHidden = true
+                webView.isHidden = false
+                webView.load(data, mimeType: "application/pdf", characterEncodingName: "utf-8", baseURL: URL(string: "about:blank")!)
+                return
+            }
+
+            if art.kind == "markdown" {
+                rawTextView.isHidden = true
+                webView.isHidden = false
+                let html = PierDocumentHTMLBuilder.buildMarkdownHTML(art: art, isDark: isDark, baseFontSize: 15.0)
+                webView.loadHTMLString(html, baseURL: URL(string: "about:blank"))
+                return
+            }
         }
 
-        if art.kind == "markdown" && !showRaw {
-            imageView.isHidden = true
-            rawTextView.isHidden = true
-            scrollView.isHidden = false
-            contentStack.arrangedSubviews.forEach {
-                contentStack.removeArrangedSubview($0)
-                $0.removeFromSuperview()
-            }
-            for block in MarkdownRenderer.parseBlocks(art.content) {
-                switch block {
-                case .prose(let md):
-                    let tv = PierMarkdownTextView()
-                    tv.attributedText = MarkdownRenderer.renderProse(md, baseColor: PierTheme.textPrimary)
-                    contentStack.addArrangedSubview(tv)
-                case .codeBlock(let lang, let code):
-                    contentStack.addArrangedSubview(PierCodeBlockView(language: lang, code: code))
-                case .table(let headers, let rows):
-                    contentStack.addArrangedSubview(PierMarkdownTableView(headers: headers, rows: rows))
-                case .blockquote(let quote):
-                    contentStack.addArrangedSubview(PierBlockquoteView(text: quote))
-                }
-            }
-        } else {
-            imageView.isHidden = true
-            scrollView.isHidden = true
-            rawTextView.isHidden = false
-            rawTextView.text = art.content.isEmpty ? "不支持预览的二进制文件（\(art.mimeType)）" : art.content
+        webView.isHidden = true
+        rawTextView.isHidden = false
+        rawTextView.text = art.content.isEmpty ? "不支持预览的二进制文件（\(art.mimeType)）" : art.content
+        if case .sessionFile(_, _, let frag) = source,
+           let lineRange = AgyArtifactContentResponse.parseLineFragment(frag) {
+            scrollRawText(toLine: lineRange.start)
         }
+    }
+
+    private func scrollRawText(toLine targetLine: Int) {
+        let ns = rawTextView.text as NSString
+        guard ns.length > 0 else { return }
+        var cur = 1
+        var idx = 0
+        while idx < ns.length {
+            let r = ns.lineRange(for: NSRange(location: idx, length: 0))
+            if cur == targetLine {
+                rawTextView.scrollRangeToVisible(r)
+                break
+            }
+            idx = r.location + r.length
+            cur += 1
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.cancel)
+            return
+        }
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "about" || scheme == "data" {
+            decisionHandler(.allow)
+            return
+        }
+        if scheme == "pierfile" {
+            if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let pathVal = comps.queryItems?.first(where: { $0.name == "path" })?.value,
+               !pathVal.isEmpty {
+                let nextVC = AgyArtifactDetailViewController(sessionId: sessionId, filePath: pathVal, baseDir: loaded?.dirPath, fragment: url.fragment)
+                navigationController?.pushViewController(nextVC, animated: true)
+            }
+            decisionHandler(.cancel)
+            return
+        }
+        if url.isFileURL || scheme == "file" {
+            let nextVC = AgyArtifactDetailViewController(sessionId: sessionId, filePath: url.absoluteString, baseDir: loaded?.dirPath, fragment: url.fragment)
+            navigationController?.pushViewController(nextVC, animated: true)
+            decisionHandler(.cancel)
+            return
+        }
+        if scheme == "http" || scheme == "https" {
+            UIApplication.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.cancel)
     }
 }

@@ -6,7 +6,7 @@ extension NSAttributedString.Key {
 
 /// UITextView subclass that draws crisp rounded-corner pills behind `.pierInlineCode` spans
 /// (matching Claude iOS / native Markdown style instead of harsh 90° NSAttributedString background boxes).
-final class PierMarkdownTextView: UITextView {
+final class PierMarkdownTextView: UITextView, UITextViewDelegate {
     private let pillsLayer = CAShapeLayer()
 
     override init(frame: CGRect, textContainer: NSTextContainer?) {
@@ -22,11 +22,45 @@ final class PierMarkdownTextView: UITextView {
         isScrollEnabled = false
         textContainerInset = .zero
         textContainer.lineFragmentPadding = 0
-        dataDetectorTypes = [.link]
+        delegate = self
         linkTextAttributes = [.foregroundColor: PierTheme.accent]
 
         pillsLayer.lineWidth = 0.5
         layer.insertSublayer(pillsLayer, at: 0)
+    }
+
+    func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+        guard case .link(let url) = textItem.content else {
+            return defaultAction
+        }
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "conversation" {
+            return UIAction { _ in
+                let rawTarget = (url.host ?? "") + url.path
+                let convId = rawTarget.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+                if !convId.isEmpty {
+                    NotificationCenter.default.post(
+                        name: .pierOpenConversationLinkRequested,
+                        object: nil,
+                        userInfo: ["conversationId": convId]
+                    )
+                }
+            }
+        }
+        if url.isFileURL || scheme == "file" {
+            return UIAction { _ in
+                NotificationCenter.default.post(
+                    name: .pierOpenFileLinkRequested,
+                    object: nil,
+                    userInfo: [
+                        "url": url.absoluteString,
+                        "path": url.path,
+                        "fragment": url.fragment ?? ""
+                    ]
+                )
+            }
+        }
+        return defaultAction
     }
 
     override var attributedText: NSAttributedString! {

@@ -603,6 +603,17 @@ final class PierAPIClient {
         )
     }
 
+    func agyPanelReadFile(sessionId: String, path: String, baseDir: String? = nil) async throws -> AgyArtifactContentResponse {
+        var q = "sessionId=\(encodeQuery(sessionId))&path=\(encodeQuery(path))"
+        if let baseDir = baseDir?.trimmingCharacters(in: .whitespacesAndNewlines), !baseDir.isEmpty {
+            q += "&baseDir=\(encodeQuery(baseDir))"
+        }
+        return try await request(
+            AgyArtifactContentResponse.self,
+            path: "/api/plugins/agy-panel/file?\(q)"
+        )
+    }
+
     func sendAgySideQuestion(
         sessionId: String,
         targetId: String,

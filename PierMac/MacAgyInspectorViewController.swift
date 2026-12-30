@@ -1,15 +1,25 @@
 import AppKit
+import WebKit
 
-/// Right-hand Antigravity Inspector Panel (aligned 44pt unified header + iOS-unified cells, animations & `MacComposerBarView` for Side Chat).
-final class MacAgyInspectorViewController: NSViewController {
+/// Right-hand Antigravity & Remote File Preview Inspector Panel (aligned 44pt unified header + WebKit SVG/Markdown preview + `MacComposerBarView` for Side Chat).
+final class MacAgyInspectorViewController: NSViewController, WKNavigationDelegate {
+    private struct LinkedFileRequest: Equatable {
+        let path: String
+        let baseDir: String?
+        let fragment: String?
+        let displayName: String
+    }
+
     private enum DetailRoute: Equatable {
         case none
         case transcript(targetId: String, targetKind: String, title: String)
         case artifact(item: AgyArtifactItem)
+        case linkedFile(req: LinkedFileRequest)
     }
 
     var onCountsUpdated: ((AgyPanelCounts?) -> Void)?
     var onRequestNewSideChatSheet: (() -> Void)?
+    var onRequestCollapsePanel: (() -> Void)?
 
     private var currentSession: PierSession?
     private var overview: AgyPanelOverview?
@@ -53,7 +63,7 @@ final class MacAgyInspectorViewController: NSViewController {
     private var lastTranscriptWidth: Int = 0
     private var activePopover: NSPopover?
 
-    // Artifact Drill-down UI
+    // Artifact & Remote Linked File Drill-down UI
     private let artifactContainer = MacThemedView()
     private let artBackBtn = NSButton()
     private let artFileIconView = NSImageView()
@@ -61,14 +71,24 @@ final class MacAgyInspectorViewController: NSViewController {
     private let artModeBtn = NSButton()
     private let artCopyBtn = NSButton()
     private let artFinderBtn = NSButton()
+    private let artCloseBtn = NSButton()
     private let artHeaderDivider = MacHairlineView()
-    private let artMarkdownScroll = NSScrollView()
-    private let artMarkdownDoc = MacThemedView()
-    private let artMarkdownView = MacMarkdownContentView()
+    private lazy var artWebView: WKWebView = {
+        let cfg = WKWebViewConfiguration()
+        let wv = WKWebView(frame: .zero, configuration: cfg)
+        wv.allowsMagnification = true
+        wv.navigationDelegate = self
+        wv.setValue(false, forKey: "drawsBackground")
+        return wv
+    }()
     private let artRawScroll = NSScrollView()
     private let artRawTextView = NSTextView(frame: NSRect(x: 0, y: 0, width: 360, height: 400))
-    private let artImageView = NSImageView()
+    private var artCopyTrailingToFinder: NSLayoutConstraint!
+    private var artCopyTrailingToClose: NSLayoutConstraint!
     private var loadedArtifact: AgyArtifactContentResponse?
+    private var currentFileFragment: String?
+    private var fileBackStack: [DetailRoute] = []
+    private var fileLoadRevision: Int = 0
     private var showRawArtifact = false
 
     override func loadView() {
@@ -89,11 +109,23 @@ final class MacAgyInspectorViewController: NSViewController {
             name: .pierTypographyDidChange,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppearanceDidChange),
+            name: .pierAppearanceDidChange,
+            object: nil
+        )
     }
 
     deinit {
         replyPollTask?.cancel()
         NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func handleAppearanceDidChange() {
+        if !artifactContainer.isHidden && loadedArtifact != nil {
+            renderLoadedArtifact()
+        }
     }
 
     @objc private func handleTypographyDidChange() {
@@ -117,9 +149,6 @@ final class MacAgyInspectorViewController: NSViewController {
                     trTableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<trAdapter.rows.count))
                 }
             }
-        }
-        if !artifactContainer.isHidden && !artMarkdownScroll.isHidden {
-            layoutRenderedArtifactMarkdown()
         }
     }
 
@@ -381,21 +410,26 @@ final class MacAgyInspectorViewController: NSViewController {
         artBackBtn.imagePosition = .imageLeading
         artBackBtn.font = .systemFont(ofSize: 12.5, weight: .medium)
         artBackBtn.contentTintColor = MacTheme.accent
+        artBackBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         artBackBtn.target = self
-        artBackBtn.action = #selector(didBackToList)
+        artBackBtn.action = #selector(didBackFromArtifact)
+
+        artTitleLabel.lineBreakMode = .byTruncatingMiddle
+        artTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         artModeBtn.bezelStyle = .recessed
         artModeBtn.controlSize = .small
         artModeBtn.title = "源码"
         artModeBtn.font = .systemFont(ofSize: 11, weight: .medium)
+        artModeBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         artModeBtn.target = self
         artModeBtn.action = #selector(didToggleArtifactMode)
 
         artCopyBtn.bezelStyle = .inline
         artCopyBtn.isBordered = false
-        artCopyBtn.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "复制全文")
+        artCopyBtn.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "复制")
         artCopyBtn.contentTintColor = MacTheme.textSecondary
-        artCopyBtn.toolTip = "复制文档内容"
+        artCopyBtn.toolTip = "复制文档或图片"
         artCopyBtn.target = self
         artCopyBtn.action = #selector(didCopyArtifact)
 
@@ -403,15 +437,18 @@ final class MacAgyInspectorViewController: NSViewController {
         artFinderBtn.isBordered = false
         artFinderBtn.image = NSImage(systemSymbolName: "folder", accessibilityDescription: "在 Finder 中显示")
         artFinderBtn.contentTintColor = MacTheme.textSecondary
-        artFinderBtn.toolTip = "在 Finder 中显示本地文件"
+        artFinderBtn.toolTip = "在 Finder 中显示本机文件"
         artFinderBtn.target = self
         artFinderBtn.action = #selector(didRevealArtifactInFinder)
 
-        artMarkdownScroll.drawsBackground = false
-        artMarkdownScroll.hasVerticalScroller = true
-        artMarkdownScroll.autohidesScrollers = true
-        artMarkdownDoc.addSubview(artMarkdownView)
-        artMarkdownScroll.documentView = artMarkdownDoc
+        artCloseBtn.bezelStyle = .inline
+        artCloseBtn.isBordered = false
+        artCloseBtn.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "收起右侧面板")
+        artCloseBtn.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold)
+        artCloseBtn.contentTintColor = MacTheme.textTertiary
+        artCloseBtn.toolTip = "收起右侧面板"
+        artCloseBtn.target = self
+        artCloseBtn.action = #selector(didClickClosePanel)
 
         artRawTextView.drawsBackground = false
         artRawTextView.isEditable = false
@@ -425,13 +462,16 @@ final class MacAgyInspectorViewController: NSViewController {
         artRawScroll.autohidesScrollers = true
         artRawScroll.documentView = artRawTextView
 
-        artImageView.imageScaling = .scaleProportionallyUpOrDown
         artFileIconView.imageScaling = .scaleProportionallyUpOrDown
 
-        [artBackBtn, artFileIconView, artTitleLabel, artModeBtn, artCopyBtn, artFinderBtn, artHeaderDivider, artMarkdownScroll, artRawScroll, artImageView].forEach {
+        [artBackBtn, artFileIconView, artTitleLabel, artModeBtn, artCopyBtn, artFinderBtn, artCloseBtn, artHeaderDivider, artWebView, artRawScroll].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             artifactContainer.addSubview($0)
         }
+
+        artCopyTrailingToFinder = artCopyBtn.trailingAnchor.constraint(equalTo: artFinderBtn.leadingAnchor, constant: -4)
+        artCopyTrailingToClose = artCopyBtn.trailingAnchor.constraint(equalTo: artCloseBtn.leadingAnchor, constant: -4)
+        artCopyTrailingToClose.isActive = false
 
         NSLayoutConstraint.activate([
             artifactContainer.topAnchor.constraint(equalTo: view.topAnchor),
@@ -451,12 +491,17 @@ final class MacAgyInspectorViewController: NSViewController {
             artTitleLabel.centerYAnchor.constraint(equalTo: artBackBtn.centerYAnchor),
             artTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: artModeBtn.leadingAnchor, constant: -6),
 
-            artFinderBtn.trailingAnchor.constraint(equalTo: artifactContainer.trailingAnchor, constant: -12),
+            artCloseBtn.trailingAnchor.constraint(equalTo: artifactContainer.trailingAnchor, constant: -10),
+            artCloseBtn.centerYAnchor.constraint(equalTo: artBackBtn.centerYAnchor),
+            artCloseBtn.widthAnchor.constraint(equalToConstant: 22),
+            artCloseBtn.heightAnchor.constraint(equalToConstant: 22),
+
+            artFinderBtn.trailingAnchor.constraint(equalTo: artCloseBtn.leadingAnchor, constant: -4),
             artFinderBtn.centerYAnchor.constraint(equalTo: artBackBtn.centerYAnchor),
             artFinderBtn.widthAnchor.constraint(equalToConstant: 22),
             artFinderBtn.heightAnchor.constraint(equalToConstant: 22),
 
-            artCopyBtn.trailingAnchor.constraint(equalTo: artFinderBtn.leadingAnchor, constant: -4),
+            artCopyTrailingToFinder,
             artCopyBtn.centerYAnchor.constraint(equalTo: artBackBtn.centerYAnchor),
             artCopyBtn.widthAnchor.constraint(equalToConstant: 22),
             artCopyBtn.heightAnchor.constraint(equalToConstant: 22),
@@ -468,36 +513,42 @@ final class MacAgyInspectorViewController: NSViewController {
             artHeaderDivider.leadingAnchor.constraint(equalTo: artifactContainer.leadingAnchor),
             artHeaderDivider.trailingAnchor.constraint(equalTo: artifactContainer.trailingAnchor),
 
-            artMarkdownScroll.topAnchor.constraint(equalTo: artHeaderDivider.bottomAnchor),
-            artMarkdownScroll.leadingAnchor.constraint(equalTo: artifactContainer.leadingAnchor),
-            artMarkdownScroll.trailingAnchor.constraint(equalTo: artifactContainer.trailingAnchor),
-            artMarkdownScroll.bottomAnchor.constraint(equalTo: artifactContainer.bottomAnchor),
+            artWebView.topAnchor.constraint(equalTo: artHeaderDivider.bottomAnchor),
+            artWebView.leadingAnchor.constraint(equalTo: artifactContainer.leadingAnchor),
+            artWebView.trailingAnchor.constraint(equalTo: artifactContainer.trailingAnchor),
+            artWebView.bottomAnchor.constraint(equalTo: artifactContainer.bottomAnchor),
 
             artRawScroll.topAnchor.constraint(equalTo: artHeaderDivider.bottomAnchor),
             artRawScroll.leadingAnchor.constraint(equalTo: artifactContainer.leadingAnchor),
             artRawScroll.trailingAnchor.constraint(equalTo: artifactContainer.trailingAnchor),
-            artRawScroll.bottomAnchor.constraint(equalTo: artifactContainer.bottomAnchor),
-
-            artImageView.topAnchor.constraint(equalTo: artHeaderDivider.bottomAnchor, constant: 14),
-            artImageView.leadingAnchor.constraint(equalTo: artifactContainer.leadingAnchor, constant: 14),
-            artImageView.trailingAnchor.constraint(equalTo: artifactContainer.trailingAnchor, constant: -14),
-            artImageView.bottomAnchor.constraint(equalTo: artifactContainer.bottomAnchor, constant: -14)
+            artRawScroll.bottomAnchor.constraint(equalTo: artifactContainer.bottomAnchor)
         ])
     }
 
     // MARK: - Session Binding & Overview Loading
 
+    private var isCurrentSessionAgy: Bool {
+        let lower = (currentSession?.agent ?? "").lowercased()
+        return lower.contains("agy") || lower.contains("antigravity")
+    }
+
     func bindSession(_ session: PierSession?) {
-        replyPollTask?.cancel()
+        let sameId = (currentSession?.id != nil && currentSession?.id == session?.id)
         currentSession = session
+        if sameId {
+            return
+        }
+        replyPollTask?.cancel()
         overview = nil
         currentTranscript = nil
         loadedArtifact = nil
+        currentFileFragment = nil
+        fileBackStack.removeAll()
         showRoute(.none)
 
-        guard let session else {
+        guard let session, isCurrentSessionAgy else {
             onCountsUpdated?(nil)
-            updateOverviewUI(errorText: "当前会话不是 Antigravity 会话")
+            updateOverviewUI(errorText: "点击会话中的文件链接即可在此预览文档或图片")
             return
         }
         loadOverview(sessionId: session.id, autoSwitchEmptyTab: true)
@@ -749,8 +800,26 @@ final class MacAgyInspectorViewController: NSViewController {
         case .artifact(let item):
             transcriptContainer.isHidden = true
             artifactContainer.isHidden = false
+            syncArtifactBackButtonTitle()
             artFileIconView.image = PierFileIcon.image(forFileName: item.name, size: 16)
             artTitleLabel.stringValue = item.name
+
+        case .linkedFile(let req):
+            transcriptContainer.isHidden = true
+            artifactContainer.isHidden = false
+            syncArtifactBackButtonTitle()
+            artFileIconView.image = PierFileIcon.image(forFileName: req.displayName, size: 16)
+            artTitleLabel.stringValue = req.displayName
+        }
+    }
+
+    private func syncArtifactBackButtonTitle() {
+        if !fileBackStack.isEmpty || isCurrentSessionAgy {
+            artBackBtn.title = " 返回"
+            artBackBtn.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "返回")
+        } else {
+            artBackBtn.title = " 关闭"
+            artBackBtn.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "关闭")
         }
     }
 
@@ -773,6 +842,8 @@ final class MacAgyInspectorViewController: NSViewController {
 
         case 2 where row < ov.artifacts.count:
             let art = ov.artifacts[row]
+            fileBackStack.removeAll()
+            currentFileFragment = nil
             showRawArtifact = false
             loadedArtifact = nil
             showRoute(.artifact(item: art))
@@ -794,7 +865,42 @@ final class MacAgyInspectorViewController: NSViewController {
     }
 
     @objc private func didBackToList() {
+        fileBackStack.removeAll()
         showRoute(.none)
+    }
+
+    @objc private func didClickClosePanel() {
+        onRequestCollapsePanel?()
+    }
+
+    @objc private func didBackFromArtifact() {
+        if let prev = fileBackStack.popLast() {
+            switch prev {
+            case .artifact(let item):
+                showRawArtifact = false
+                loadedArtifact = nil
+                currentFileFragment = nil
+                showRoute(.artifact(item: item))
+                fetchArtifact(item: item)
+            case .linkedFile(let req):
+                showRawArtifact = false
+                loadedArtifact = nil
+                currentFileFragment = req.fragment
+                showRoute(.linkedFile(req: req))
+                fetchLinkedFile(req: req)
+            default:
+                showRoute(prev)
+            }
+            return
+        }
+        if isCurrentSessionAgy {
+            selectedTab = 2
+            tabSegmented.selectedSegment = 2
+            updateOverviewUI(errorText: nil)
+            showRoute(.none)
+        } else {
+            onRequestCollapsePanel?()
+        }
     }
 
     @objc private func didRefreshTranscript() {
@@ -986,75 +1092,253 @@ final class MacAgyInspectorViewController: NSViewController {
         activePopover = pop
     }
 
-    // MARK: - Artifact Loading & Rendering
+    // MARK: - Artifact & Remote Linked File Loading & Rendering
+
+    func openLinkedFile(rawPath: String, baseDir: String? = nil, fragment: String? = nil, pushHistory: Bool = false) {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, currentSession != nil else { return }
+
+        if pushHistory {
+            switch route {
+            case .artifact, .linkedFile:
+                fileBackStack.append(route)
+            default:
+                break
+            }
+        } else {
+            fileBackStack.removeAll()
+        }
+
+        // Extract `#L10-L20` fragment if embedded inside `rawPath`
+        var resolvedFragment = fragment?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if (resolvedFragment == nil || resolvedFragment?.isEmpty == true),
+           let hashIdx = trimmed.firstIndex(of: "#") {
+            resolvedFragment = String(trimmed[trimmed.index(after: hashIdx)...])
+        }
+
+        let displayName = Self.displayNameForFileReference(trimmed)
+        let req = LinkedFileRequest(path: trimmed, baseDir: baseDir, fragment: resolvedFragment, displayName: displayName)
+        showRawArtifact = false
+        loadedArtifact = nil
+        currentFileFragment = resolvedFragment
+        showRoute(.linkedFile(req: req))
+        fetchLinkedFile(req: req)
+    }
+
+    private static func displayNameForFileReference(_ raw: String) -> String {
+        var cleaned = raw
+        if let h = cleaned.firstIndex(of: "#") { cleaned = String(cleaned[..<h]) }
+        if let q = cleaned.firstIndex(of: "?") { cleaned = String(cleaned[..<q]) }
+        if let u = URL(string: cleaned), u.isFileURL {
+            let last = u.lastPathComponent
+            if !last.isEmpty { return last }
+        }
+        let decoded = cleaned.removingPercentEncoding ?? cleaned
+        let last = (decoded as NSString).lastPathComponent
+        return last.isEmpty ? decoded : last
+    }
+
+    private func updateFinderButtonVisibility(localURL: URL?) {
+        let showFinder = (localURL != nil)
+        artFinderBtn.isHidden = !showFinder
+        artCopyTrailingToFinder.isActive = showFinder
+        artCopyTrailingToClose.isActive = !showFinder
+    }
+
+    private func prepareArtifactLoadingState(displayName: String) {
+        artFileIconView.image = PierFileIcon.image(forFileName: displayName, size: 16)
+        artTitleLabel.stringValue = displayName
+        artModeBtn.isHidden = true
+        artModeBtn.title = "源码"
+        updateFinderButtonVisibility(localURL: nil)
+        artWebView.isHidden = true
+        artRawScroll.isHidden = false
+        artRawTextView.font = MacTypography.codeFont()
+        artRawTextView.string = "正在加载 \(displayName)…"
+    }
 
     private func fetchArtifact(item: AgyArtifactItem) {
         guard let sid = currentSession?.id else { return }
-        artModeBtn.isHidden = (item.kind != "markdown")
-        artModeBtn.title = "源码"
-        artFinderBtn.isHidden = (localArtifactURL(relPath: item.relPath) == nil)
-        artRawTextView.string = "正在加载文档…"
-        artRawScroll.isHidden = false
-        artMarkdownScroll.isHidden = true
-        artImageView.isHidden = true
+        fileLoadRevision += 1
+        let rev = fileLoadRevision
+        prepareArtifactLoadingState(displayName: item.name)
 
         Task {
             do {
                 let res = try await PierAPIClient.shared.agyPanelArtifact(sessionId: sid, relPath: item.relPath)
                 await MainActor.run { [weak self] in
-                    guard let self,
-                          case .artifact(let cur) = self.route,
-                          cur.relPath == item.relPath else { return }
+                    guard let self, self.fileLoadRevision == rev else { return }
                     self.loadedArtifact = res
                     self.renderLoadedArtifact()
                 }
             } catch {
                 await MainActor.run { [weak self] in
-                    self?.artRawTextView.string = "加载失败：\(error.localizedDescription)"
+                    guard let self, self.fileLoadRevision == rev else { return }
+                    self.artRawTextView.string = "加载失败：\(error.localizedDescription)"
                 }
             }
         }
     }
 
-    private func renderLoadedArtifact() {
-        guard let art = loadedArtifact else { return }
-        if art.kind == "image", art.encoding == "base64",
-           let data = Data(base64Encoded: art.content),
-           let img = NSImage(data: data) {
-            artImageView.image = img
-            artImageView.isHidden = false
-            artMarkdownScroll.isHidden = true
-            artRawScroll.isHidden = true
-            return
-        }
+    private func fetchLinkedFile(req: LinkedFileRequest) {
+        guard let sid = currentSession?.id else { return }
+        fileLoadRevision += 1
+        let rev = fileLoadRevision
+        prepareArtifactLoadingState(displayName: req.displayName)
 
-        if art.kind == "markdown" && !showRawArtifact {
-            artImageView.isHidden = true
-            artRawScroll.isHidden = true
-            artMarkdownScroll.isHidden = false
-            artMarkdownView.configure(markdown: art.content, fontSize: MacTypography.artifactFontSize)
-            layoutRenderedArtifactMarkdown()
-        } else {
-            artImageView.isHidden = true
-            artMarkdownScroll.isHidden = true
-            artRawScroll.isHidden = false
-            artRawTextView.font = MacTypography.codeFont()
-            artRawTextView.string = art.content.isEmpty ? "不支持文本预览的二进制文件（\(art.mimeType)）" : art.content
+        Task {
+            do {
+                let res = try await PierAPIClient.shared.agyPanelReadFile(
+                    sessionId: sid,
+                    path: req.path,
+                    baseDir: req.baseDir
+                )
+                await MainActor.run { [weak self] in
+                    guard let self, self.fileLoadRevision == rev else { return }
+                    self.loadedArtifact = res
+                    self.artFileIconView.image = PierFileIcon.image(forFileName: res.name, size: 16)
+                    self.artTitleLabel.stringValue = res.name
+                    self.renderLoadedArtifact()
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self, self.fileLoadRevision == rev else { return }
+                    self.artRawTextView.string = "加载失败：\(error.localizedDescription)"
+                }
+            }
         }
     }
 
-    private func layoutRenderedArtifactMarkdown() {
-        guard let art = loadedArtifact, art.kind == "markdown", !showRawArtifact else { return }
-        let scrollW = max(180, artMarkdownScroll.contentSize.width)
-        let contentW = max(150, scrollW - 28)
-        let contentH = MacMarkdownRenderer.measureMarkdownHeight(
-            cacheId: "art:\(art.relPath)",
-            markdown: art.content,
-            width: contentW,
-            fontSize: MacTypography.artifactFontSize
-        )
-        artMarkdownView.frame = NSRect(x: 14, y: 12, width: contentW, height: contentH)
-        artMarkdownDoc.frame = NSRect(x: 0, y: 0, width: scrollW, height: contentH + 28)
+    private var isEffectiveDarkAppearance: Bool {
+        let match = view.effectiveAppearance.bestMatch(from: [.darkAqua, .vibrantDark, .aqua, .vibrantLight])
+        return match == .darkAqua || match == .vibrantDark
+    }
+
+    private func renderLoadedArtifact() {
+        guard let art = loadedArtifact else { return }
+
+        let canToggleRaw = (art.kind == "markdown" || art.kind == "svg")
+        artModeBtn.isHidden = !canToggleRaw
+        artModeBtn.title = showRawArtifact ? "渲染" : "源码"
+        updateFinderButtonVisibility(localURL: resolvedLocalFinderURL(for: art))
+
+        if !showRawArtifact {
+            if art.kind == "svg" || (art.kind == "image" && art.encoding == "base64") {
+                artRawScroll.isHidden = true
+                artWebView.isHidden = false
+                let html = PierDocumentHTMLBuilder.buildMediaViewerHTML(art: art, isDark: isEffectiveDarkAppearance)
+                artWebView.loadHTMLString(html, baseURL: URL(string: "about:blank"))
+                return
+            }
+
+            if art.kind == "pdf", art.encoding == "base64", let data = Data(base64Encoded: art.content) {
+                artRawScroll.isHidden = true
+                artWebView.isHidden = false
+                artWebView.load(data, mimeType: "application/pdf", characterEncodingName: "utf-8", baseURL: URL(string: "about:blank")!)
+                return
+            }
+
+            if art.kind == "markdown" {
+                artRawScroll.isHidden = true
+                artWebView.isHidden = false
+                let html = PierDocumentHTMLBuilder.buildMarkdownHTML(
+                    art: art,
+                    isDark: isEffectiveDarkAppearance,
+                    customFontFamily: MacTypography.customFontFamily,
+                    baseFontSize: MacTypography.artifactFontSize
+                )
+                artWebView.loadHTMLString(html, baseURL: URL(string: "about:blank"))
+                return
+            }
+        }
+
+        artWebView.isHidden = true
+        artRawScroll.isHidden = false
+        artRawTextView.font = MacTypography.codeFont()
+        artRawTextView.string = art.content.isEmpty ? "不支持文本预览的二进制文件（\(art.mimeType)，\(art.sizeBytes) B）" : art.content
+        scrollRawTextToLineFragmentIfNeeded()
+    }
+
+    private func scrollRawTextToLineFragmentIfNeeded() {
+        guard let lineRange = AgyArtifactContentResponse.parseLineFragment(currentFileFragment) else {
+            artRawTextView.scrollToBeginningOfDocument(nil)
+            return
+        }
+        let ns = artRawTextView.string as NSString
+        guard ns.length > 0 else { return }
+
+        var curLine = 1
+        var idx = 0
+        var startUTF16: Int?
+        var endUTF16: Int = ns.length
+
+        while idx < ns.length {
+            let lineBounds = ns.lineRange(for: NSRange(location: idx, length: 0))
+            if curLine == lineRange.start {
+                startUTF16 = lineBounds.location
+            }
+            if curLine == lineRange.end {
+                endUTF16 = lineBounds.location + lineBounds.length
+                break
+            }
+            idx = lineBounds.location + lineBounds.length
+            curLine += 1
+        }
+
+        if let s = startUTF16 {
+            let sel = NSRange(location: s, length: max(0, min(ns.length - s, endUTF16 - s)))
+            artRawTextView.setSelectedRange(sel)
+            artRawTextView.scrollRangeToVisible(sel)
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.cancel)
+            return
+        }
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "about" || scheme == "data" {
+            decisionHandler(.allow)
+            return
+        }
+        if scheme == "pierfile" {
+            if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let pathVal = comps.queryItems?.first(where: { $0.name == "path" })?.value,
+               !pathVal.isEmpty {
+                openLinkedFile(rawPath: pathVal, baseDir: loadedArtifact?.dirPath, fragment: url.fragment, pushHistory: true)
+            }
+            decisionHandler(.cancel)
+            return
+        }
+        if url.isFileURL || scheme == "file" {
+            openLinkedFile(rawPath: url.absoluteString, baseDir: loadedArtifact?.dirPath, fragment: url.fragment, pushHistory: true)
+            decisionHandler(.cancel)
+            return
+        }
+        if scheme == "conversation" {
+            let rawTarget = (url.host ?? "") + url.path
+            let convId = rawTarget.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+            if !convId.isEmpty {
+                NotificationCenter.default.post(
+                    name: .pierOpenConversationLinkRequested,
+                    object: nil,
+                    userInfo: ["conversationId": convId]
+                )
+            }
+            decisionHandler(.cancel)
+            return
+        }
+        if scheme == "http" || scheme == "https" {
+            NSWorkspace.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.cancel)
     }
 
     @objc private func didToggleArtifactMode() {
@@ -1064,9 +1348,15 @@ final class MacAgyInspectorViewController: NSViewController {
     }
 
     @objc private func didCopyArtifact() {
-        guard let content = loadedArtifact?.content, !content.isEmpty else { return }
+        guard let art = loadedArtifact, !art.content.isEmpty else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(content, forType: .string)
+        if art.kind == "image", art.encoding == "base64",
+           let data = Data(base64Encoded: art.content),
+           let img = NSImage(data: data) {
+            NSPasteboard.general.writeObjects([img])
+        } else {
+            NSPasteboard.general.setString(art.content, forType: .string)
+        }
         artCopyBtn.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)
         artCopyBtn.contentTintColor = MacTheme.codexGreen
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
@@ -1075,19 +1365,25 @@ final class MacAgyInspectorViewController: NSViewController {
         }
     }
 
-    private func localArtifactURL(relPath: String) -> URL? {
+    private func resolvedLocalFinderURL(for art: AgyArtifactContentResponse) -> URL? {
+        let host = URL(string: NodeStore.shared.activeNode.normalizedOrigin)?.host?.lowercased() ?? ""
+        guard host == "127.0.0.1" || host == "localhost" else { return nil }
+        if let resolved = art.resolvedPath, !resolved.isEmpty,
+           FileManager.default.fileExists(atPath: resolved) {
+            return URL(fileURLWithPath: resolved)
+        }
         guard let nativeId = overview?.nativeId ?? currentSession?.nativeId, !nativeId.isEmpty else { return nil }
         let home = FileManager.default.homeDirectoryForCurrentUser
         let url = home
             .appendingPathComponent(".gemini/antigravity/brain")
             .appendingPathComponent(nativeId)
-            .appendingPathComponent(relPath)
+            .appendingPathComponent(art.relPath)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     @objc private func didRevealArtifactInFinder() {
-        guard case .artifact(let item) = route,
-              let url = localArtifactURL(relPath: item.relPath) else { return }
+        guard let art = loadedArtifact,
+              let url = resolvedLocalFinderURL(for: art) else { return }
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 }
